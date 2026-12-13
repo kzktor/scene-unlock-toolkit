@@ -179,7 +179,7 @@ public class MainHook implements IXposedHookLoadPackage {
         // 拦截 O(boolean)：App 的 KeepAliveService 会周期性 killall+重开 daemon，
         // 把会话授权打断（Unknown error + 数据停更）。只有"当前 daemon 已被补过"才拦，
         // 真没 daemon 时放行让它自己拉起来。
-        tryAnyHookByName(cl, CAND_SOCK, 0, new DiagHook("SOCK"));
+        tryAnyHookByName(cl, CAND_SOCK, 0, new SocketKeepHook());
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
         tryHookKillallFilter(cl);
 
@@ -618,6 +618,24 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * q40.h() = 关 socket。App 在请求之间频繁调用它，每次都重连，
+     * 就是"偶发报错/看着卡一下"的来源。刚成功过的 3 秒内不关。
+     */
+    private static final class SocketKeepHook extends XC_MethodHook {
+        @Override
+        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+            try {
+                if (System.currentTimeMillis() - sLastOk < 3000L) {
+                    param.setResult(null);
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+            XposedBridge.log(TAG + ": socket closed (idle/exception path)");
+        }
+    }
+
     private static final class DaemonStartHook extends XC_MethodHook {
         @Override
         protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
@@ -632,6 +650,8 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static volatile long sLastOk = 0L;
+
     private static final class DiagHook extends XC_MethodHook {
         private final String tag;
 
@@ -643,6 +663,10 @@ public class MainHook implements IXposedHookLoadPackage {
             StringBuilder sb = new StringBuilder(tag).append(' ');
             if ("REQ".equals(tag)) {
                 Object r = param.getResult();
+                if (r instanceof String && ((String) r).length() > 0
+                        && !"error".equals(r)) {
+                    sLastOk = System.currentTimeMillis();
+                }
                 if (r == null || "".equals(r)) {
                     nudge();     // 数据通道空了 → 续一次会话（限流 10s）
                 }
