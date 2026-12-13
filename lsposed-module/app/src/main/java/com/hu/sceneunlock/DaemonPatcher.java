@@ -58,8 +58,25 @@ public final class DaemonPatcher {
     public static void onAttach(Context ctx) {
         if (sContext == null) {
             sContext = ctx;
+            // App 启动时 daemon 往往还没 listen，头几个请求失败就会弹 "Unknown error"。
+            // 这里先主动把 daemon 拉起来（已在跑则什么都不做）。
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (execSu("pgrep -o scene-daemon", 5) == null) {
+                            log("pre-start: daemon not running -> exec");
+                            startDaemonDirect();
+                        }
+                    } catch (Throwable t) {
+                        log("pre-start failed: " + t);
+                    }
+                }
+            }, "SceneUnlock-PreStart").start();
             startWorker();
             startWatchdog();
+            applyBackgroundExemption();
+            startRenewThread();
         }
     }
 
@@ -125,10 +142,13 @@ public final class DaemonPatcher {
                         // 只在"数据确实停了"时才续会话。
                         // 固定 60s 无条件 re-activate 会主动关/开 socket，
                         // 反而制造每 60s 一次的数据空窗，得不偿失。
+                        applyBackgroundExemption();
                         long now2 = System.currentTimeMillis();
                         long lastOk = MainHook.getLastOkMillis();
-                        if (lastOk > 0 && now2 - lastOk > 120_000L
-                                && now2 - sLastHeartbeat > 60_000L) {
+                        // 每 60 秒重申一次激活：daemon 的授权是"会话级"的，
+                        // 掉权时不会报错，只是把每核频率/负载这些字段回成 0，
+                        // 界面看起来像"数据不全/卡住"。
+                        if (now2 - sLastHeartbeat > 60_000L) {
                             sLastHeartbeat = now2;
                             log("keepalive: data stale " + ((now2 - lastOk) / 1000)
                                     + "s -> re-activate");
@@ -386,6 +406,83 @@ public final class DaemonPatcher {
         } else if (out != null && out.contains("differs from patch baseline")) {
             log("daemon binary changed, repatch aborted (offsets need relocation)");
         }
+    }
+
+    /**
+     * 独立的续期线程：每 60 秒重申一次激活 + 后台豁免。
+     * 不能塞在看门狗的分支里（实测那条路径可能被 continue 跳过，导致从来没有续期）。
+     */
+    private static volatile boolean sRenewStarted = false;
+
+    private static void startRenewThread() {
+        if (sRenewStarted) {
+            return;
+        }
+        sRenewStarted = true;
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                for (;;) {
+                    try {
+                        Thread.sleep(20_000L);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    try {
+                        applyBackgroundExemption();
+                        long lastOk = MainHook.getLastOkMillis();
+                        long idle = lastOk == 0 ? -1 : (System.currentTimeMillis() - lastOk) / 1000;
+                        // 每 60 秒刷新一次 daemon 会话（不清 App 缓存），
+                        // 否则会话过期后每核频率/负载会被 daemon 裁掉（悬浮窗少几行）
+                        if (System.currentTimeMillis() - sLastSessionRefresh > 60_000L) {
+                            sLastSessionRefresh = System.currentTimeMillis();
+                            MainHook.refreshSession();
+                        }
+                        if (idle >= 0 && idle < 90) {
+                            // 数据还在正常流动：只做一次轻量探活，
+                            // 让 daemon 不会因"空闲"把监听关掉（关掉后 App 会连不上、弹 unknown error）。
+                            try {
+                                MainHook.pingDaemon();
+                            } catch (Throwable ignored) {
+                            }
+                            continue;
+                        }
+                        log("renew: data idle " + idle + "s -> re-activate");
+                        MainHook.clearLicenseCache();
+                        MainHook.reactivate();
+                    } catch (Throwable t2) {
+                        log("renew failed: " + t2);
+                    }
+                }
+            }
+        }, "SceneUnlock-Renew");
+        t.setDaemon(true);
+        t.start();
+        log("renew thread started");
+    }
+
+    /**
+     * 后台豁免：悬浮窗在后台刷新数据时，HyperOS 会把 Scene 冻结 / 限制后台运行，
+     * 表现就是"后台时悬浮窗数字停住，切回前台立刻恢复"。
+     * 这里用 su 把 Scene 加进电池优化白名单、放开后台运行 appop、并把 standby bucket 提到 active。
+     * 每 5 分钟重申一次（系统会自己把 bucket 降回来）。
+     */
+    private static volatile long sLastExempt = 0L;
+    private static volatile long sLastSessionRefresh = 0L;
+
+    private static void applyBackgroundExemption() {
+        long now = System.currentTimeMillis();
+        if (now - sLastExempt < 300_000L) {
+            return;
+        }
+        sLastExempt = now;
+        String cmd = "dumpsys deviceidle whitelist +com.omarea.vtools >/dev/null 2>&1; "
+                + "cmd appops set com.omarea.vtools RUN_IN_BACKGROUND allow >/dev/null 2>&1; "
+                + "cmd appops set com.omarea.vtools RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1; "
+                + "am set-standby-bucket com.omarea.vtools active >/dev/null 2>&1; "
+                + "echo exemption-applied";
+        String out = execSu(cmd, 15);
+        log("background exemption: " + (out == null ? "(null)" : out.trim()));
     }
 
     /** 直接执行 /data/local/tmp/scene-daemon（App 的 up.sh 早就把它准备好了） */

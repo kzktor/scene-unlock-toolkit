@@ -189,14 +189,18 @@ public class MainHook implements IXposedHookLoadPackage {
         // 真没 daemon 时放行让它自己拉起来。
         tryAnyHookByName(cl, CAND_SOCK, 0, new DiagHook("SOCK"));
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
-        tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));
-        tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));
+        // tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));   // 诊断用，已关
+        // tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));  // 诊断用，已关
         tryHookKillallFilter(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
-        tryHookUiBroad(cl);
-        tryHookToast(cl);
-        tryHookChannelClose(cl);
+        // tryHookUiBroad(cl);   // 诊断用，已关：a.lz1 有 27 个方法，部分每帧调用
+        // startOverlayRescue(cl);   // 会重复创建悬浮窗，已撤
+        tryHookNoBlankText(cl);
+        tryHookMonitorMini(cl);
+        tryHookLz1Text(cl);
+        tryHookToast(cl);     // 只记录文案，不拦截
+        // tryHookChannelClose(cl);  // 诊断用，已关：每次 close 都构造 Throwable 栈
         ensurePatcherAttached();
         startUiWatchdog();
         tryHookServerDispatch(cl);
@@ -443,9 +447,10 @@ public class MainHook implements IXposedHookLoadPackage {
         if (text == null) {
             return false;
         }
-        String s = text.toString();
+        // 不区分大小写：实际弹的是小写 "unknown error"，之前只匹配大写所以漏了
+        String s = text.toString().toLowerCase(java.util.Locale.ROOT);
         for (String marker : POPUP_BLOCKLIST) {
-            if (s.contains(marker)) {
+            if (s.contains(marker.toLowerCase(java.util.Locale.ROOT))) {
                 return true;
             }
         }
@@ -702,13 +707,15 @@ public class MainHook implements IXposedHookLoadPackage {
                                 if (txt.length() < 2) {
                                     continue;
                                 }
-                                XposedBridge.log(TAG + ": ui " + m.getName()
-                                        + " text=" + txt.replace('\n', ' '));
                                 if (popupBlocked(txt)) {
                                     param.setResult(null);
-                                    XposedBridge.log(TAG + ": ui suppressed (" + m.getName() + ")");
+                                    XposedBridge.log(TAG + ": ui suppressed (" + m.getName()
+                                            + ") text=" + txt.replace('\n', ' '));
                                     return;
                                 }
+                                // 非拦截项不写日志：logcat 写入本身有开销，
+                                // 界面每帧刷一次会把主线程拖慢
+                                
                             }
                         }
                     });
@@ -720,6 +727,9 @@ public class MainHook implements IXposedHookLoadPackage {
             }
         }
     }
+
+    private static final java.util.Map<Integer, String> LAST_TEXT =
+            new java.util.concurrent.ConcurrentHashMap<Integer, String>();
 
     private static final java.util.Map<Integer, String> TOAST_TEXT =
             java.util.Collections.synchronizedMap(
@@ -782,6 +792,269 @@ public class MainHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {
         } finally {
             sInCloseSocket = false;
+        }
+    }
+
+    /**
+     * 悬浮窗自救：ij0(FPS)/cj0/bj0 各有静态 "已显示" 开关，
+     * b() 里 if(flag) return，所以视图被 removeViewImmediate 摘掉后永远回不来
+     * （nj0 因为有 Timer 会自救，所以只剩 CPU/GPU 那个还在）。
+     * 这里每 5 秒检查：静态 View 字段没有 parent（已被摘）→ 清开关 → 重新显示。
+     */
+    private static void startOverlayRescue(final ClassLoader cl) {
+        final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                String[][] comps = {
+                        {"a.ij0", "c", "p", "o"},
+                        {"a.cj0", "b", "E", "D"},
+                        {"a.bj0", "b", "f", "e"},
+                };
+                {
+                    for (String[] c : comps) {
+                        try {
+                            Class<?> k = XposedHelpers.findClass(c[0], cl);
+                            java.lang.reflect.Field vf = null;
+                            java.lang.reflect.Field bf = null;
+                            for (java.lang.reflect.Field f : k.getDeclaredFields()) {
+                                if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                                    continue;
+                                }
+                                if (android.view.View.class.isAssignableFrom(f.getType())) {
+                                    vf = f;
+                                } else if (f.getType() == Boolean.class
+                                        && !java.lang.reflect.Modifier.isFinal(f.getModifiers())) {
+                                    bf = f;
+                                }
+                            }
+                            if (vf == null || bf == null) {
+                                continue;
+                            }
+                            vf.setAccessible(true);
+                            bf.setAccessible(true);
+                            Object v = vf.get(null);
+                            boolean attached = v instanceof android.view.View
+                                    && ((android.view.View) v).getParent() != null;
+                            if (attached) {
+                                continue;
+                            }
+                            Object flag = bf.get(null);
+                            if (Boolean.TRUE.equals(flag)) {
+                                bf.set(null, Boolean.FALSE);   // 清掉"已显示"标志
+                                XposedBridge.log(TAG + ": overlay rescue " + c[0]
+                                        + " (flag reset)");
+                            }
+                            Method show = null;
+                            for (Method m2 : k.getDeclaredMethods()) {
+                                if (m2.getName().equals(c[1]) && m2.getParameterTypes().length == 0) {
+                                    show = m2;
+                                    break;
+                                }
+                            }
+                            if (show != null) {
+                                show.setAccessible(true);
+                                Object inst;
+                                try {
+                                    inst = k.getDeclaredConstructor(android.content.Context.class)
+                                            .newInstance(currentContext());
+                                } catch (Throwable t2) {
+                                    inst = null;
+                                }
+                                show.invoke(inst);
+                                XposedBridge.log(TAG + ": overlay rescue " + c[0] + " re-shown");
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+                ui.postDelayed(this, 5_000L);   // 主线程循环，5 秒一次
+            }
+        }, 5_000L);
+        XposedBridge.log(TAG + ": overlay rescue started (main thread)");
+    }
+
+    private static android.content.Context currentContext() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object app = at.getMethod("currentApplication").invoke(null);
+            if (app instanceof android.content.Context) {
+                return (android.content.Context) app;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * 悬浮窗文字不允许被清空。
+     * 高负载/请求失败时 a.nj0 的 Timer 会拿空值 → setText("") → 圆环还在、文字整块消失。
+     * 这里只对 4 个已知控件（fw_cpu_freq / fw_gpu_freq / fw_battery_temp / fw_mini_col3_value）
+     * 拦空值，其它 TextView 不受影响。
+     */
+    private static void tryHookNoBlankText(ClassLoader cl) {
+        try {
+            final java.util.Set<Integer> ids = java.util.Collections.synchronizedSet(
+                    new java.util.HashSet<Integer>());
+            final boolean[] resolved = {false};
+            Class<?> tv = XposedHelpers.findClass("android.widget.TextView", cl);
+            for (Method m : tv.getDeclaredMethods()) {
+                if (!"setText".equals(m.getName()) || m.getParameterTypes().length != 1) {
+                    continue;
+                }
+                if (m.getParameterTypes()[0] != CharSequence.class) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        Object self = param.thisObject;
+                        if (!(self instanceof android.widget.TextView)) {
+                            return;
+                        }
+                        // 惰性解析：用控件自己的 Context，保证资源已加载
+                        if (!resolved[0]) {
+                            resolved[0] = true;
+                            try {
+                                android.content.res.Resources r =
+                                        ((android.widget.TextView) self).getContext().getResources();
+                                for (String n : new String[]{"fw_cpu_freq", "fw_gpu_freq",
+                                        "fw_battery_temp", "fw_mini_col3_value"}) {
+                                    int rid = r.getIdentifier(n, "id", "com.omarea.vtools");
+                                    if (rid != 0) {
+                                        ids.add(rid);
+                                    }
+                                }
+                                XposedBridge.log(TAG + ": noBlankText ids=" + ids);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        if (ids.isEmpty()) {
+                            return;
+                        }
+                        int id = ((android.widget.TextView) self).getId();
+                        if (!ids.contains(id)) {
+                            return;
+                        }
+                        Object t2 = param.args[0];
+                        String in = t2 == null ? "" : t2.toString().trim();
+                        if (in.isEmpty()) {
+                            // 空值：回填上一次的数字（控件被重建时也能补上）
+                            String last = LAST_TEXT.get(id);
+                            if (last != null) {
+                                param.args[0] = last;
+                                XposedBridge.log(TAG + ": blank refilled id=" + id
+                                        + " -> " + last);
+                            } else {
+                                param.setResult(null);   // 没有历史值才跳过
+                                XposedBridge.log(TAG + ": blank blocked id=" + id);
+                            }
+                        } else {
+                            LAST_TEXT.put(id, in);
+                        }
+                    }
+                });
+            }
+            XposedBridge.log(TAG + ": noBlankText hooks armed ids=" + ids);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": noBlankText failed: " + t);
+        }
+    }
+
+    /** 禁掉悬浮窗的"精简/迷你"模式：读永远 false，写直接丢弃 */
+    private static void tryHookMonitorMini(ClassLoader cl) {
+        try {
+            Class<?> ui = XposedHelpers.findClass("a.lz1", cl);
+            int r = 0, w = 0;
+            for (final Method m : ui.getDeclaredMethods()) {
+                Class<?>[] ps = m.getParameterTypes();
+                if (ps.length != 2 || ps[0] != String.class || ps[1] != boolean.class) {
+                    continue;
+                }
+                boolean reader = m.getReturnType() == boolean.class;
+                if (!m.getName().equals("t") && !m.getName().equals("N")) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        Object k = param.args.length > 0 ? param.args[0] : null;
+                        if (k == null) {
+                            return;
+                        }
+                        String key = k.toString();
+                        // 悬浮窗由多个独立窗口组成，重建时按这些偏好项决定建哪几个。
+                        // 一律读成 true：任何一次重建都会把四个窗口全部拉回来。
+                        if (!key.equals("monitor_mini") && !key.equals("monitor_fps")
+                                && !key.equals("monitor_general")
+                                && !key.equals("monitor_general2")) {
+                            return;
+                        }
+                        if (m.getReturnType() == boolean.class) {
+                            param.setResult(Boolean.TRUE);    // 读：永远开
+                        } else {
+                            param.setResult(null);            // 写：丢弃
+                        }
+                        XposedBridge.log(TAG + ": " + key + " forced on (" + m.getName() + ")");
+                    }
+                });
+                if (reader) {
+                    r++;
+                } else {
+                    w++;
+                }
+            }
+            XposedBridge.log(TAG + ": monitor_mini hooks read=" + r + " write=" + w);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": monitor_mini hook failed: " + t);
+        }
+    }
+
+    /** 只挂 a.lz1 里真正弹提示的三个方法，记录文案（不拦截） */
+    private static void tryHookLz1Text(ClassLoader cl) {
+        try {
+            Class<?> ui = XposedHelpers.findClass("a.lz1", cl);
+            int n = 0;
+            for (final Method m : ui.getDeclaredMethods()) {
+                final String name = m.getName();
+                if (!name.equals("X") && !name.equals("a") && !name.equals("Z")) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        for (Object a : param.args) {
+                            if (a instanceof CharSequence && ((CharSequence) a).length() > 0) {
+                                String txt = a.toString();
+                                XposedBridge.log(TAG + ": UI text[" + name + "] "
+                                        + txt.replace('\n', ' '));
+                                if (popupBlocked(txt)) {
+                                    param.setResult(null);
+                                    XposedBridge.log(TAG + ": UI suppressed[" + name + "]");
+                                    // 这类失败会把悬浮窗降到精简布局且不自恢复，
+                                    // 这里立刻在后台补一次会话刷新，让它回到完整显示。
+                                    new Thread(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            try {
+                                                Thread.sleep(250L);
+                                                refreshSession();
+                                                XposedBridge.log(TAG + ": post-error refresh done");
+                                            } catch (Throwable ignored) {
+                                            }
+                                        }
+                                    }, "SceneUnlock-PostErr").start();
+                                }
+                                return;
+                            }
+                        }
+                    }
+                });
+                n++;
+            }
+            XposedBridge.log(TAG + ": lz1 text hooks x" + n);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": lz1 text hook failed: " + t);
         }
     }
 
@@ -975,10 +1248,36 @@ public class MainHook implements IXposedHookLoadPackage {
         protected void beforeHookedMethod(final MethodHookParam param) throws Throwable {
             final Object[] a = param.args;
             Object r0 = param.getResult();
+            final long tStart = System.currentTimeMillis();
 
             final String action = a.length > 0 && a[0] instanceof String ? (String) a[0] : "?";
             boolean main = Thread.currentThread() == android.os.Looper.getMainLooper().getThread();
             if (!main) {
+                long dt0 = System.currentTimeMillis() - tStart;
+                // 快速失败（连接层瞬时错误）→ 立刻换连接重试一次，
+                // 避免这一拍数据缺失导致悬浮窗少几行。慢失败不重试，以免拖住线程。
+                if ("error".equals(r0) && dt0 < 300L) {
+                    try {
+                        closeSocket();
+                        Object r1 = ((Method) param.method).invoke(null, a);
+                        if (r1 instanceof String && !"error".equals(r1)) {
+                            param.setResult(r1);
+                            XposedBridge.log(TAG + ": fast-retry ok " + action);
+                            r0 = r1;
+                        } else {
+                            XposedBridge.log(TAG + ": fast-retry still error " + action);
+                        }
+                    } catch (Throwable t3) {
+                        XposedBridge.log(TAG + ": fast-retry failed " + t3);
+                    }
+                }
+                if (dt0 >= 400L) {
+                    XposedBridge.log(TAG + ": SLOW " + action + " " + dt0 + "ms [bg]");
+                }
+                if (r0 instanceof String && ((String) r0).length() > 0
+                        && !"error".equals(r0)) {
+                    sLastOk = System.currentTimeMillis();
+                }
                 if ("error".equals(r0)) {
                     XposedBridge.log(TAG + ": REQ error action=" + action
                             + " -> close socket for fresh reconnect");
@@ -1000,6 +1299,9 @@ public class MainHook implements IXposedHookLoadPackage {
                 Object res = f.get(WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
                 if (res instanceof String) {
                     LAST_OK.put(action, (String) res);
+                    if (((String) res).length() > 0 && !"error".equals(res)) {
+                        sLastOk = System.currentTimeMillis();
+                    }
                 }
                 if ("error".equals(res)) {
                     closeSocket();    // 真失败才断，让下一轮拿新连接
@@ -1029,6 +1331,47 @@ public class MainHook implements IXposedHookLoadPackage {
     private static volatile long sLastOk = 0L;
 
     /** 最近一次成功数据响应的时间（供看门狗判断"数据是否真的停了"） */
+    /**
+     * 只刷新 daemon 侧会话（发 g(random_id2)），**不清 App 侧缓存**。
+     * 清缓存会让界面空一拍（"卡一下"），而会话过期只会导致每核数据被裁掉。
+     */
+    public static void refreshSession() {
+        try {
+            if (sFunnelCls == null) {
+                return;
+            }
+            String code = "";
+            try {
+                Class<?> ui = sFunnelCls.getClassLoader().loadClass("a.lz1");
+                Object prefs = ui.getDeclaredMethod("C").invoke(null);
+                Object v = prefs.getClass().getMethod("getString", String.class, String.class)
+                        .invoke(prefs, "random_id2", "");
+                if (v instanceof String) {
+                    code = (String) v;
+                }
+            } catch (Throwable ignored) {
+            }
+            Method g = sFunnelCls.getDeclaredMethod("g", String.class);
+            Object r = g.invoke(null, code);
+            XposedBridge.log(TAG + ": session refresh -> " + r);
+        } catch (Throwable t2) {
+            XposedBridge.log(TAG + ": session refresh failed: " + t2);
+        }
+    }
+
+    /** 轻量探活：daemon-version，不重建会话 */
+    public static void pingDaemon() {
+        try {
+            if (sFunnelCls == null) {
+                return;
+            }
+            Method o = sFunnelCls.getDeclaredMethod("o");
+            Object r = o.invoke(null);
+            XposedBridge.log(TAG + ": ping -> " + r);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static long getLastOkMillis() {
         return sLastOk;
     }
