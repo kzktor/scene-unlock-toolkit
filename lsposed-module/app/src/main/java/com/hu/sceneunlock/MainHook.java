@@ -86,6 +86,18 @@ public class MainHook implements IXposedHookLoadPackage {
             {"a.s10", "j"},
             {"a.zz", "j"},
     };
+    /** 拉起 daemon：O(boolean) */
+    private static final String[][] CAND_DAEMON_START = {
+            {"a.q40", "O"},
+            {"a.s10", "O"},
+            {"a.zz", "O"},
+    };
+    /** socket 生命周期：h() 关闭连接 */
+    private static final String[][] CAND_SOCK = {
+            {"a.q40", "h"},
+            {"a.s10", "h"},
+            {"a.zz", "h"},
+    };
     /** Toast / 对话框辅助类 */
     private static final String[] CAND_UI = {"a.lz1", "a.js1"};
     /** 兑换响应分发器：a(Context, X, String, ExchangeResponse) */
@@ -163,6 +175,9 @@ public class MainHook implements IXposedHookLoadPackage {
         // ---- 诊断探针：定位守护进程数据通道（请求/加密，仅打日志）----
         tryAnyHookByName(cl, CAND_REQ, 3, new DiagHook("REQ"));
         tryAnyHookByName(cl, CAND_ENC, 1, new DiagHook("ENC"));
+        // daemon 生命周期探针：谁在拉起 / 谁在关 socket / 谁在重连
+        // 不拦截 O(boolean)：曾导致 App 等不到 daemon 而卡住；改由 5s 看门狗自愈
+        tryAnyHookByName(cl, CAND_SOCK, 0, new DiagHook("SOCK"));
 
         // ---- 服务器侧重验弹窗抑制 ----
         tryHookServerDispatch(cl);
@@ -204,10 +219,48 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * daemon 补丁打完之后刷新一次 App 侧的授权缓存（不重发 activate：
-     * 空 code 会被 daemon 判 invalid，反而把状态打坏）。
+     * 用 App 自己的激活码重发一次 activate。
+     *
+     * daemon 重启（或被 kill 后由 App 重新拉起）之后，App 只会重连 socket，不会重新激活，
+     * 而 daemon 的授权是会话级的 → exec 类 action 全返回空、界面显示 Unknown error 且不再
+     * 刷新。这里：关掉旧连接 → 用 prefs 里的 random_id2 重发 activate → daemon（已打补丁）
+     * 返回 success → 会话被授权 → 数据恢复。
      */
-    public static void forceReauth() {
+    public static void reactivate() {
+        try {
+            if (sFunnelCls == null) {
+                return;
+            }
+            String code = "";
+            try {
+                Class<?> ui = sCacheCls != null ? sCacheCls.getClassLoader().loadClass("a.lz1")
+                        : sFunnelCls.getClassLoader().loadClass("a.lz1");
+                Method prefsM = ui.getDeclaredMethod("C");
+                Object prefs = prefsM.invoke(null);
+                Method get = prefs.getClass().getMethod("getString", String.class, String.class);
+                Object v = get.invoke(prefs, "random_id2", "");
+                if (v instanceof String) {
+                    code = (String) v;
+                }
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + ": reactivate prefs read failed: " + t);
+            }
+            try {
+                sFunnelCls.getDeclaredMethod("h").invoke(null);   // 关掉旧 socket
+            } catch (Throwable ignored) {
+            }
+            Method g = sFunnelCls.getDeclaredMethod("g", String.class);
+            Object r = g.invoke(null, code);
+            XposedBridge.log(TAG + ": reactivate code="
+                    + (code.length() > 6 ? code.substring(0, 6) + "…" : "[" + code + "]")
+                    + " -> " + r);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": reactivate failed: " + t);
+        }
+    }
+
+    /** 清掉 App 侧的授权缓存（下一次读取会重新走 daemon） */
+    public static void clearLicenseCache() {
         try {
             if (sCacheCls != null) {
                 for (Field f : sCacheCls.getDeclaredFields()) {
@@ -223,7 +276,7 @@ public class MainHook implements IXposedHookLoadPackage {
                 }
             }
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": forceReauth failed: " + t);
+            XposedBridge.log(TAG + ": clearLicenseCache failed: " + t);
         }
     }
 
@@ -324,7 +377,7 @@ public class MainHook implements IXposedHookLoadPackage {
     // （Alpha1: a.lz1 / Alpha10: a.js1），按中英文案精确特征拦截
     // ------------------------------------------------------------------
     private static final String[] POPUP_BLOCKLIST = {
-            "Unknown error", "奇怪的错误",
+            "Unknown error", "未知错误", "奇怪的错误",
             "兑换失败", "兑换次数耗尽", "兑换码使用次数已用完", "Run out of exchanges",
             "你可能输入了无效的兑换码", "invalid exchange code",
             "但激活设备时出现错误", "an error occurred when activating the device",
@@ -460,6 +513,25 @@ public class MainHook implements IXposedHookLoadPackage {
         return s.length() <= max ? s : s.substring(0, max) + "…";
     }
 
+    /**
+     * O(boolean)：App 的"拉起 daemon"动作。它内部会先 `killall scene-daemon` 再重开，
+     * 而 daemon 的授权是会话级的——一重启会话就失效，界面停在 Unknown error、数据不刷新。
+     * 只要当前 daemon 活着且已打补丁，就直接返回 true 跳过整套动作。
+     */
+    private static final class DaemonStartHook extends XC_MethodHook {
+        @Override
+        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+            try {
+                if (DaemonPatcher.shouldSkipRestart()) {
+                    param.setResult(Boolean.TRUE);
+                    XposedBridge.log(TAG + ": daemon restart suppressed (alive & patched)");
+                }
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + ": DaemonStartHook error: " + t);
+            }
+        }
+    }
+
     private static final class DiagHook extends XC_MethodHook {
         private final String tag;
 
@@ -473,6 +545,20 @@ public class MainHook implements IXposedHookLoadPackage {
                 sb.append("id=").append(trunc(param.getResult(), 24))
                   .append(" action=").append(trunc(a.length > 0 ? a[0] : null, 32))
                   .append(" payload=").append(trunc(a.length > 1 ? a[1] : null, 120));
+            } else if ("START".equals(tag) || "SOCK".equals(tag)) {
+                String caller = "?";
+                StackTraceElement[] st = Thread.currentThread().getStackTrace();
+                for (int i = 2; i < st.length && i < 16; i++) {
+                    String cn = st[i].getClassName();
+                    if (cn.startsWith("de.robv") || cn.startsWith("com.hu.sceneunlock")
+                            || cn.startsWith("java.lang.Thread")) {
+                        continue;
+                    }
+                    caller = cn + "." + st[i].getMethodName();
+                    break;
+                }
+                sb.append("called by ").append(caller)
+                  .append(" ret=").append(trunc(param.getResult(), 16));
             } else if ("RESP".equals(tag)) {
                 sb.append("id=").append(trunc(a.length > 0 ? a[0] : null, 24))
                   .append(" data=").append(trunc(a.length > 1 ? a[1] : null, 200));
@@ -523,16 +609,10 @@ public class MainHook implements IXposedHookLoadPackage {
             if (!verbose) {
                 return;
             }
-            // 只在非主线程上等补丁：主线程阻塞会把启动卡住（ANR/白屏）
-            if (Thread.currentThread() == android.os.Looper.getMainLooper().getThread()) {
-                return;
-            }
+            // 不再阻塞等待补丁：那会拖慢启动（表现为"启动后马上卡一下"）。
+            // 首帧靠裁决改写放行，补丁由 2s 看门狗落地后 reactivate 接上数据。
             if (!DaemonPatcher.isPatched()) {
-                long t0 = System.currentTimeMillis();
-                DaemonPatcher.awaitPatch(6000L);
-                XposedBridge.log(TAG + ": activate gated " + (System.currentTimeMillis() - t0)
-                        + "ms on thread " + Thread.currentThread().getName()
-                        + " patched=" + DaemonPatcher.isPatched());
+                DaemonPatcher.requestPatch("pre-activate");
             }
         }
 

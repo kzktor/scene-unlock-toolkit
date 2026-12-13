@@ -42,7 +42,7 @@ public final class DaemonPatcher {
     private static final String ASSET_DIR = "assets/scene_patch/";
     private static final String[] ASSETS = {"repatch.sh", "mempoke2", "memfd_patched.bin", "patch.conf"};
     private static final String PATCH_DIR = "/data/local/tmp/scene_patch";
-    private static final long COOLDOWN_MS = 60_000L;
+    private static final long COOLDOWN_MS = 2_000L;
 
     private static final AtomicBoolean sBusy = new AtomicBoolean(false);
     private static volatile long sLastAttempt = 0L;
@@ -99,11 +99,18 @@ public final class DaemonPatcher {
             public void run() {
                 while (true) {
                     try {
-                        Thread.sleep(30_000L);
+                        Thread.sleep(2_000L);
                     } catch (InterruptedException e) {
                         return;
                     }
                     try {
+                        if (!isDaemonAliveFast()) {
+                            // 端口没开：连 deny 两轮就自己拉起（App 的 O() 已被我们拦掉，
+                            // 不能等它的 KeepAliveService 了）
+                            sMissRounds = 0;   // 交给 App 自己的 O() 拉起，避免插一脚把界面搞乱
+                            continue;
+                        }
+                        sMissRounds = 0;
                         String pid = execSu("pgrep -o scene-daemon", 5);
                         if (pid == null) {
                             continue;
@@ -113,6 +120,7 @@ public final class DaemonPatcher {
                             continue;
                         }
                         if (!pid.equals(sPatchedPid)) {
+                            sLastAttempt = 0L;   // 换进程了，跳过冷却立刻补
                             requestPatch("watchdog: daemon pid "
                                     + (sPatchedPid == null ? "(none)" : sPatchedPid)
                                     + " -> " + pid);
@@ -139,6 +147,114 @@ public final class DaemonPatcher {
         return sPatchedPid != null;
     }
 
+    private static volatile long sAliveCheckAt = 0L;
+    private static volatile boolean sAliveCached = false;
+
+    /** daemon 是否活着（pgrep，3s 缓存）。注意不能用"连 14754"判断：
+     *  daemon 空闲态本来就不监听端口，会误判死亡。 */
+    private static volatile String sMarkerPid = null;
+    private static volatile long sMarkerAt = 0L;
+
+    /** 读"已打补丁的 daemon pid"标记文件（任何进程都能读，用于跨进程抑制重启） */
+    private static String markerPid() {
+        if (System.currentTimeMillis() - sMarkerAt < 2000L) {
+            return sMarkerPid;
+        }
+        sMarkerAt = System.currentTimeMillis();
+        try {
+            Context c = ensureContext();
+            if (c == null) {
+                return sMarkerPid;
+            }
+            java.io.File f = new java.io.File(c.getCacheDir(), "sp/patched.pid");
+            if (!f.exists()) {
+                sMarkerPid = null;
+                return null;
+            }
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f));
+            try {
+                sMarkerPid = r.readLine();
+            } finally {
+                r.close();
+            }
+        } catch (Throwable t) {
+            sMarkerPid = null;
+        }
+        return sMarkerPid;
+    }
+
+    private static void writeMarker(String pid) {
+        try {
+            Context c = ensureContext();
+            if (c == null) {
+                return;
+            }
+            java.io.File dir = new java.io.File(c.getCacheDir(), "sp");
+            dir.mkdirs();
+            java.io.FileWriter w = new java.io.FileWriter(new java.io.File(dir, "patched.pid"));
+            try {
+                w.write(pid == null ? "" : pid);
+            } finally {
+                w.close();
+            }
+            sMarkerPid = pid;
+            sMarkerAt = System.currentTimeMillis();
+        } catch (Throwable t) {
+            log("writeMarker failed: " + t);
+        }
+    }
+
+    public static boolean isDaemonAliveFast() {
+        long now = System.currentTimeMillis();
+        if (now - sFastAt < 3000L) {
+            return sFastAlive;
+        }
+        String out = execSu("pgrep -o scene-daemon", 5);
+        sFastAlive = out != null && out.trim().matches("\\d+");
+        sFastAt = now;
+        return sFastAlive;
+    }
+
+    private static volatile long sFastAt = 0L;
+    private static volatile boolean sFastAlive = false;
+
+    /**
+     * daemon 是否还活着（5s 缓存，避免高频 su）。
+     * 用途：拦截 App 的"重启 daemon"动作——它每两分钟就会 killall + 重新拉起一次，
+     * 而 daemon 的授权是会话级的，一重启数据通道就断，界面停在 Unknown error。
+     */
+    public static boolean isDaemonAlive() {
+        long now = System.currentTimeMillis();
+        if (now - sAliveCheckAt < 5000L) {
+            return sAliveCached;
+        }
+        String out = execSu("pgrep -o scene-daemon", 5);
+        sAliveCached = out != null && out.trim().matches("\\d+");
+        sAliveCheckAt = now;
+        return sAliveCached;
+    }
+
+    /** App 调 O(boolean) 拉起 daemon 时，若当前 daemon 活着且已打补丁就直接返回成功 */
+    public static boolean shouldSkipRestart() {
+        // KeepAliveService（另一个进程）会周期性调 O() → killall + 重开 daemon，
+        // 把会话授权打断（Unknown error + 数据停更）。那个进程里 sPatchedPid 是空的，
+        // 所以这里用标记文件跨进程判断"当前 daemon 已经被补过"。
+        try {
+            String live = execSu("pgrep -o scene-daemon", 5);
+            if (live == null || !live.trim().matches("\\d+")) {
+                return false;               // 真没 daemon → 让它去启动
+            }
+            String mk = markerPid();
+            boolean same = mk != null && mk.trim().equals(live.trim());
+            if (!same) {
+                return false;               // daemon 换了（新进程还没补）
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /**
      * 阻塞等待补丁落地（供裁决漏斗"首次 activate 前先等补丁"用）。
      * 期间会主动发起一次补丁请求；超时返回。
@@ -161,7 +277,14 @@ public final class DaemonPatcher {
         }
     }
 
+    /** 实验开关：true=正常打补丁；false=只观察 daemon 生命周期 */
+    public static volatile boolean ENABLED = true;
+
     public static void requestPatch(String why) {
+        if (!ENABLED) {
+            log("patch skipped (ENABLED=false): " + why);
+            return;
+        }
         if (sBusy.get()) {
             log("patch request ignored (busy): " + why);
             return;
@@ -239,9 +362,11 @@ public final class DaemonPatcher {
             sPatchedPid = pidOut != null && pidOut.trim().matches("\\d+")
                     ? pidOut.trim() : null;
             log("patched daemon pid=" + sPatchedPid);
-            // daemon 已放行 → 让 App 重发一次 activate，否则 daemon 侧仍是过期态，
-            // 主页会显示专业版但实时数据全空（冷启时 activate 早于补丁完成）
-            MainHook.forceReauth();
+            writeMarker(sPatchedPid);
+            // daemon 的授权是会话级的：补丁打完后必须让 App 重新 activate 一次，
+            // 否则 daemon 侧仍是过期态，界面会弹 Unknown error、数据再也不刷新。
+            MainHook.clearLicenseCache();
+            MainHook.reactivate();
         } else if (out != null && out.contains("differs from patch baseline")) {
             log("daemon binary changed, repatch aborted (offsets need relocation)");
         }
@@ -350,6 +475,19 @@ public final class DaemonPatcher {
     private static boolean isDaemonRunning() {
         String out = execSu("pgrep -o scene-daemon", 5);
         return out != null && out.trim().matches("\\d+");
+    }
+
+    private static volatile int sMissRounds = 0;
+
+    /** 自己把 scene-daemon 拉起来（等价于 App 的 O() 路径） */
+    private static void startDaemon() {
+        log("daemon missing -> starting via up.sh");
+        String out = execSu("export port=14754; sh /storage/emulated/0/Android/data/"
+                + "com.omarea.vtools/up.sh 2>&1 | tail -3", 30);
+        log("start daemon: " + (out == null ? "(no output)" : out.trim().replace('\n', ' ')));
+        sPatchedPid = null;
+        sLastAttempt = 0L;              // 清冷却，立刻补
+        requestPatch("watchdog: daemon restarted");
     }
 
     /** 通过宿主已授权的 su 通道执行命令（KernelSU/Magisk 通用） */
