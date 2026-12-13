@@ -119,6 +119,13 @@ public final class DaemonPatcher {
                         if (!pid.matches("\\d+")) {
                             continue;
                         }
+                        long now2 = System.currentTimeMillis();
+                        if (now2 - sLastHeartbeat > 60_000L) {
+                            sLastHeartbeat = now2;
+                            log("keepalive: re-activate (60s)");
+                            MainHook.clearLicenseCache();
+                            MainHook.reactivate();
+                        }
                         if (!pid.equals(sPatchedPid)) {
                             sLastAttempt = 0L;   // 换进程了，跳过冷却立刻补
                             requestPatch("watchdog: daemon pid "
@@ -478,6 +485,7 @@ public final class DaemonPatcher {
     }
 
     private static volatile int sMissRounds = 0;
+    private static volatile long sLastHeartbeat = 0L;
 
     /** 自己把 scene-daemon 拉起来（等价于 App 的 O() 路径） */
     private static void startDaemon() {

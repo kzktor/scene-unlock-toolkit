@@ -262,6 +262,27 @@ def locate_sites(dump, verbose=True):
                     name, len(refs[name]),
                     " ".join(fmt(x) for x in refs[name][:8])))
 
+    # 1.5) 空闲回收定时器：movz/movk 拼出 120e9(ns) 的那处（Alpha1 = 0x17a7a4）
+    timer = None
+    for off in range(0, len(buf) - 12, 4):
+        w0 = struct.unpack_from('<I', buf, off)[0]
+        if (w0 & 0xFFE0001F) != 0xD2800000:
+            continue
+        rd = w0 & 0x1F
+        v = ((w0 >> 5) & 0xFFFF) << (((w0 >> 21) & 3) * 16)
+        ok = True
+        for k in range(1, 3):
+            w = struct.unpack_from('<I', buf, off + 4 * k)[0]
+            if (w & 0xFF800000) != 0xF2800000 or (w & 0x1F) != rd:
+                ok = False
+                break
+            v |= ((w >> 5) & 0xFFFF) << (((w >> 21) & 3) * 16)
+        if ok and v == 120 * 10 ** 9:
+            timer = {'off': off, 'vaddr': base + off}
+            break
+    if verbose and timer:
+        print('[*] 空闲回收定时器(120s) @ %s' % fmt(timer['vaddr']))
+
     # 2) SITE1 候选：bl ; cmp x0,#0 ; b.le
     cand1 = []
     pat = CMP_X0_0_B
@@ -375,7 +396,7 @@ def locate_sites(dump, verbose=True):
 
     return {"text": text, "base": base, "buf": buf, "full": full, "bias": file_bias,
             "strings": strmap, "refs": refs,
-            "cand1": cand1, "cand2": cand2}
+            "cand1": cand1, "cand2": cand2, "timer": timer}
 
 
 # ---------------------------------------------------------------- 补丁
@@ -402,6 +423,30 @@ def build_shellcode():
     return b"".join(struct.pack("<I", w) for w in words)
 
 
+def build_sleep_patch(secs):
+    v = secs * 10 ** 9
+    words = [
+        0xD2800000 | ((v & 0xFFFF) << 5),
+        0xF2A00000 | (((v >> 16) & 0xFFFF) << 5),
+        0xF2C00000 | (((v >> 32) & 0xFFFF) << 5),
+    ]
+    return b''.join(struct.pack('<I', w) for w in words)
+
+
+def build_verdict_stub(stub_vaddr, ret_vaddr):
+    """movz/movk x0 <- 2100-01-01(ms) ; b ret_vaddr"""
+    v = 4102444800000
+    words = [
+        0xD2800000 | ((v & 0xFFFF) << 5) | 0,
+        0xF2A00000 | (((v >> 16) & 0xFFFF) << 5) | 0,
+        0xF2C00000 | (((v >> 32) & 0xFFFF) << 5) | 0,
+    ]
+    delta = ret_vaddr - (stub_vaddr + 12)
+    assert delta % 4 == 0
+    words.append(B_UNCOND | ((delta // 4) & 0x3FFFFFF))
+    return b"".join(struct.pack("<I", w) for w in words)
+
+
 def apply_patch(loc, out_path, pick1=0, pick2=0, sc_off=None):
     buf = bytearray(loc["full"])      # 完整 memfd（偏移 0 == base）
     window = loc["buf"]               # 只扫描/只落在 VMA 窗口内
@@ -416,22 +461,36 @@ def apply_patch(loc, out_path, pick1=0, pick2=0, sc_off=None):
     s1_off = s1["off"] + 4 + bias
     buf[s1_off:s1_off + 4] = struct.pack("<I", NOP)
 
-    # SITE2：b.gt -> 无条件 b（保留原目标）
-    delta = s2["target"] - (s2["vaddr"] + 4)
-    assert delta % 4 == 0
+    # SITE2：b.gt -> b <verdict_stub>
+    # 只强跳不改返回值的话，daemon 自己拿到的是"已过期的 token 时间戳"，
+    # 会话 TTL 一到就断连（约 2 分钟一次 Unknown error + 数据停更）。
+    # 所以跳到一个 stub：x0 = 2100-01-01(ms)，再跳回原成功目标。
     s2_off = s2["off"] + bias
-    buf[s2_off:s2_off + 4] = struct.pack("<I", B_UNCOND | ((delta // 4) & 0x3FFFFFF))
 
     # SHELLCODE：找映射窗口里最大的一块全零区（≥512B）放 stub
     sc = build_shellcode()
     if sc_off is None:
-        sc_off = find_zero_region(window, len(sc) + 16)
+        sc_off = find_zero_region(window, len(sc) + 64)
         if sc_off is None:
             raise SystemExit("[!] 找不到足够大的零区放 shellcode")
-    if (sc_off + bias) + len(sc) > len(window):
+    if (sc_off + bias) + len(sc) + 16 > len(window):
         raise SystemExit("[!] shellcode 落点越界（必须在可执行映射窗口内）")
     sc_off += bias
     buf[sc_off:sc_off + len(sc)] = sc
+
+    # 空闲回收定时器 120s -> 3600s：它一到期就回收连接，App 会误判 daemon 挂了并 killall 重启
+    timer_off = None
+    tm = loc.get('timer') if os.environ.get('SCENE_PATCH_TIMER') == '1' else None
+    if tm:
+        timer_off = tm['off'] + bias
+        buf[timer_off:timer_off + 12] = build_sleep_patch(3600)
+
+    # SITE2：b.gt -> 无条件 b（保留原目标）。经反编译确认：
+    # parse_expiry 成功时返回 time.Now()、失败返回 -1，返回值只是"是否有效"的标记，
+    # 上层并不把它当到期时间用——所以只强跳、不改返回值才是正确的补法。
+    delta = s2["target"] - (s2["vaddr"] + 4)
+    assert delta % 4 == 0
+    buf[s2_off:s2_off + 4] = struct.pack("<I", B_UNCOND | ((delta // 4) & 0x3FFFFFF))
 
     open(out_path, "wb").write(buf)
     info = {
@@ -439,6 +498,7 @@ def apply_patch(loc, out_path, pick1=0, pick2=0, sc_off=None):
         "off_sc": sc_off,
         "off_s1": s1_off,
         "off_s2": s2_off,
+        "off_timer": timer_off,
         "vaddr_s1": s1["vaddr"] + 4,
         "vaddr_s2": s2["vaddr"],
         "base": base,

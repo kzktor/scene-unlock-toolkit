@@ -20,6 +20,7 @@ IMGSZ=0
 OFF_SC=0
 OFF_S1=0
 OFF_S2=0
+OFF_TIMER=0
 DAEMON_NAME=scene-daemon
 
 if [ -f "$CONF" ]; then
@@ -88,9 +89,17 @@ case "$CUR_S1" in
     ad030054|1f2003d5) ;;
     *) echo "[!] SITE1 现场不是预期的 b.le(ad030054)，中止（daemon 可能换代）"; exit 3 ;;
 esac
+# S2 允许：原始 b.gt(ac000054) / 旧补丁 b(05..) / 新补丁 b->verdict stub(14..)
+S2OP=$(printf '%d' 0x${CUR_S2%????})
 case "$CUR_S2" in
-    ac000054|05000014) ;;
-    *) echo "[!] SITE2 现场不是预期的 b.gt(ac000054)，中止"; exit 3 ;;
+    ac000054) ;;
+    *)
+        # 取最高字节判断 0x14xxxxxx(b) —— 小端存储，最高字节是最后两位
+        HI=${CUR_S2#??????}
+        if [ "$HI" != "14" ]; then
+            echo "[!] SITE2 现场不是预期的 b.gt / 补丁 b（$CUR_S2），中止"; exit 3
+        fi
+        ;;
 esac
 
 # 2) 只写必要的字节（已补丁则跳过）
@@ -115,18 +124,25 @@ fi
 dd if="$DIR/.s1.bin" of="$M" bs=1 seek=$((OFF_S1)) conv=notrunc 2>/dev/null
 dd if="$DIR/.s2.bin" of="$M" bs=1 seek=$((OFF_S2)) conv=notrunc 2>/dev/null
 dd if="$DIR/.sc.bin" of="$M" bs=1 seek=$((OFF_SC)) conv=notrunc 2>/dev/null
+if [ "$OFF_TIMER" != "0" ] && [ -n "$OFF_TIMER" ]; then
+    dd if="$IMG" of="$DIR/.tm.bin" bs=1 skip=$((OFF_TIMER)) count=12 2>/dev/null
+    dd if="$DIR/.tm.bin" of="$M" bs=1 seek=$((OFF_TIMER)) conv=notrunc 2>/dev/null
+    rm -f "$DIR/.tm.bin"
+    echo "[*] idle timer patched: $(hex_at $((OFF_TIMER)) 12)"
+fi
 rm -f "$DIR"/.s1.bin "$DIR"/.s2.bin "$DIR"/.sc.bin
 echo "[*] wrote S1/S2/SC (56B total); live now: S1=$(hex_at $((OFF_S1)) 4) S2=$(hex_at $((OFF_S2)) 4)"
 fi
 
 # 3) 逐线程 ptrace 注入 icache 失效 stub
 SC=$(awk -v s=$((0x$B)) 'BEGIN{printf "%x", s+'$OFF_SC'}')
+TM=$(awk -v s=$((0x$B)) -v o=$OFF_TIMER 'BEGIN{ if (o!="") printf "%x", s+o; else printf "%x", s+'$OFF_SC'}')
 A1=$(awk -v s=$((0x$B)) 'BEGIN{printf "%x", s+'$OFF_S1'}')
 A2=$(awk -v s=$((0x$B)) 'BEGIN{printf "%x", s+'$OFF_S2'}')
 
 OK=0
 for TID in $(ls /proc/$PID/task/); do
-    if $POKE $TID $SC $A1 $A2 $SC $SC >/dev/null 2>&1; then
+    if $POKE $TID $SC $TM $A1 $A2 $SC >/dev/null 2>&1; then
         OK=1
         echo "[+] thread $TID injected ok"
         break

@@ -176,8 +176,11 @@ public class MainHook implements IXposedHookLoadPackage {
         tryAnyHookByName(cl, CAND_REQ, 3, new DiagHook("REQ"));
         tryAnyHookByName(cl, CAND_ENC, 1, new DiagHook("ENC"));
         // daemon 生命周期探针：谁在拉起 / 谁在关 socket / 谁在重连
-        // 不拦截 O(boolean)：曾导致 App 等不到 daemon 而卡住；改由 5s 看门狗自愈
+        // 拦截 O(boolean)：App 的 KeepAliveService 会周期性 killall+重开 daemon，
+        // 把会话授权打断（Unknown error + 数据停更）。只有"当前 daemon 已被补过"才拦，
+        // 真没 daemon 时放行让它自己拉起来。
         tryAnyHookByName(cl, CAND_SOCK, 0, new DiagHook("SOCK"));
+        tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
 
         // ---- 服务器侧重验弹窗抑制 ----
         tryHookServerDispatch(cl);
@@ -256,6 +259,33 @@ public class MainHook implements IXposedHookLoadPackage {
                     + " -> " + r);
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": reactivate failed: " + t);
+        }
+    }
+
+    private static volatile long sLastNudge = 0L;
+    private static final ThreadLocal<Boolean> IN_REACT = new ThreadLocal<Boolean>();
+
+    /**
+     * 数据通道返回空（daemon 回了空串）时调用：限流 10s，重新 activate 一次。
+     * daemon 的授权是会话级的，会话掉了但进程还在时没有 pid 变化，看门狗不会重补，
+     * 只能靠这里把会话续上。
+     */
+    public static void nudge() {
+        if (Boolean.TRUE.equals(IN_REACT.get())) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - sLastNudge < 10_000L) {
+            return;
+        }
+        sLastNudge = now;
+        try {
+            IN_REACT.set(Boolean.TRUE);
+            XposedBridge.log(TAG + ": data empty -> re-activate");
+            clearLicenseCache();
+            reactivate();
+        } finally {
+            IN_REACT.remove();
         }
     }
 
@@ -542,7 +572,11 @@ public class MainHook implements IXposedHookLoadPackage {
             Object[] a = param.args;
             StringBuilder sb = new StringBuilder(tag).append(' ');
             if ("REQ".equals(tag)) {
-                sb.append("id=").append(trunc(param.getResult(), 24))
+                Object r = param.getResult();
+                if (r == null || "".equals(r)) {
+                    nudge();     // 数据通道空了 → 续一次会话（限流 10s）
+                }
+                sb.append("id=").append(trunc(r, 24))
                   .append(" action=").append(trunc(a.length > 0 ? a[0] : null, 32))
                   .append(" payload=").append(trunc(a.length > 1 ? a[1] : null, 120));
             } else if ("START".equals(tag) || "SOCK".equals(tag)) {
@@ -654,16 +688,14 @@ public class MainHook implements IXposedHookLoadPackage {
         protected void afterHookedMethod(MethodHookParam param) throws Throwable {
             try {
                 Class<?> clz = param.method.getDeclaringClass();
-                Method r = clz.getDeclaredMethod("r");
-                r.setAccessible(true);
-                Object connected = r.invoke(null);
-                if (!Boolean.TRUE.equals(connected)) {
-                    return;
-                }
+                // 无条件返回 "root"：
+                // a.dx.a() 的逻辑是 `if (u() != "root") H("root")`，而 H→R→O 里带
+                // `killall scene-daemon` + 重新拉起。daemon 只要有一瞬间不连通
+                // （r()==false，空闲态不监听端口时也会 false），就会触发整条重启链，
+                // 表现就是每 ~2 分钟 Unknown error + 数据停更。
+                // 这里直接给 "root"，把这条回路切断；daemon 真不在时由模块自己补。
                 String field = setModeField(clz, "root");
                 param.setResult("root");
-                XposedBridge.log(TAG + ": working mode -> root (daemon online, field="
-                        + field + ")");
             } catch (Throwable t) {
                 XposedBridge.log(TAG + ": WorkingMode error: " + t);
             }
