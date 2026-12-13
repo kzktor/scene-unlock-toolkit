@@ -197,7 +197,7 @@ public class MainHook implements IXposedHookLoadPackage {
         // tryHookUiBroad(cl);   // 诊断用，已关：a.lz1 有 27 个方法，部分每帧调用
         // startOverlayRescue(cl);   // 会重复创建悬浮窗，已撤
         tryHookNoBlankText(cl);
-        tryHookMonitorMini(cl);
+        // tryHookMonitorMini(cl);   // 强制四个偏好为 true 会让熄屏/亮屏后创建全部悬浮窗，已撤
         tryHookLz1Text(cl);
         tryHookToast(cl);     // 只记录文案，不拦截
         // tryHookChannelClose(cl);  // 诊断用，已关：每次 close 都构造 Throwable 栈
