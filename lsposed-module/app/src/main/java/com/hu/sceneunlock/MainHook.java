@@ -179,7 +179,7 @@ public class MainHook implements IXposedHookLoadPackage {
         // 拦截 O(boolean)：App 的 KeepAliveService 会周期性 killall+重开 daemon，
         // 把会话授权打断（Unknown error + 数据停更）。只有"当前 daemon 已被补过"才拦，
         // 真没 daemon 时放行让它自己拉起来。
-        tryAnyHookByName(cl, CAND_SOCK, 0, new SocketKeepHook());
+        tryAnyHookByName(cl, CAND_SOCK, 0, new DiagHook("SOCK"));
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
         tryHookKillallFilter(cl);
 
@@ -667,19 +667,13 @@ public class MainHook implements IXposedHookLoadPackage {
      * 让 UI 立即拿到结果（下一轮会补），不再把界面顶住。
      */
     private static final class MainThreadGuardHook extends XC_MethodHook {
-        private static final long WAIT_MS = 900L;
+        private static final long WAIT_MS = 300L;
 
         @Override
         protected void beforeHookedMethod(final MethodHookParam param) throws Throwable {
             final Object[] a = param.args;
             Object r0 = param.getResult();
-            // 把 App 传的读超时抬高（2500/2000 这类偏紧），减少"慢一点就报错"
-            if (a.length > 2 && a[2] instanceof Long) {
-                long to = (Long) a[2];
-                if (to > 0 && to < 5000L) {
-                    a[2] = 5000L;
-                }
-            }
+
             final String action = a.length > 0 && a[0] instanceof String ? (String) a[0] : "?";
             boolean main = Thread.currentThread() == android.os.Looper.getMainLooper().getThread();
             if (!main) {
