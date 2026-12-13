@@ -802,35 +802,22 @@ public class MainHook implements IXposedHookLoadPackage {
         XposedBridge.log(TAG + ": state keeper started");
     }
 
-    /** 进程是否真的存在（不需要 root：/proc 里能读到自己的 app 进程集合即可） */
+    /**
+     * daemon 是否可用：**不要用 /proc**（普通 App 读不到 root 进程的 cmdline，
+     * 实测 pidsAlive() 永远返回 false，导致 O() 短路从未生效 → App 照常跑 up.sh → killall -9）。
+     * 这里用本机端口探活，任何 App 都能做。
+     */
     static boolean pidsAlive() {
+        java.net.Socket so = null;
         try {
-            java.io.File f = new java.io.File("/proc");
-            String[] ps = f.list();
-            if (ps == null) {
-                return false;
-            }
-            for (String p : ps) {
-                if (p.isEmpty() || p.charAt(0) < '0' || p.charAt(0) > '9') {
-                    continue;
-                }
-                try {
-                    byte[] raw = new byte[128];
-                    java.io.FileInputStream in = new java.io.FileInputStream("/proc/" + p + "/cmdline");
-                    int len = in.read(raw);
-                    in.close();
-                    if (len > 0) {
-                        String cmd = new String(raw, 0, len, "UTF-8");
-                        if (cmd.contains("scene-daemon")) {
-                            return true;
-                        }
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-        } catch (Throwable ignored) {
+            so = new java.net.Socket();
+            so.connect(new java.net.InetSocketAddress("127.0.0.1", 14754), 250);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            try { if (so != null) so.close(); } catch (Throwable ignored) { }
         }
-        return false;
     }
 
     /** e3 状态机在 root 模式分支里执行 q40.m("killall scene-daemon")，把 daemon 杀掉重启 */
