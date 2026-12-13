@@ -181,7 +181,6 @@ public class MainHook implements IXposedHookLoadPackage {
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
         // tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));   // 诊断用，已关
         // tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));  // 诊断用，已关
-        tryHookSchedulerAvailable(cl);
         tryHookForceNonAdbStart(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
@@ -1091,30 +1090,6 @@ public class MainHook implements IXposedHookLoadPackage {
      * 让 UI 立即拿到结果（下一轮会补），不再把界面顶住。
      */
     /** f61.d() = 调度配置是否可用；为 false 时 App 启动会把 dynamic_control 清零 */
-    private static void tryHookSchedulerAvailable(ClassLoader cl) {
-        try {
-            Class<?> f61 = XposedHelpers.findClass("a.f61", cl);
-            for (Method m : f61.getDeclaredMethods()) {
-                if (!"d".equals(m.getName()) || m.getReturnType() != boolean.class
-                        || m.getParameterTypes().length != 0) {
-                    continue;
-                }
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (!Boolean.TRUE.equals(param.getResult())) {
-                            param.setResult(Boolean.TRUE);
-                            XposedBridge.log(TAG + ": f61.d forced true");
-                        }
-                    }
-                });
-                XposedBridge.log(TAG + ": scheduler-available hook armed");
-            }
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": f61.d hook failed: " + t);
-        }
-    }
-
     /** 返回值被 App 忽略的请求：只要发出去即可，不能被我们中断 */
     static boolean isFireAndForget(String action) {
         if (action == null) {
