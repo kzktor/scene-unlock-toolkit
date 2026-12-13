@@ -833,8 +833,16 @@ public class MainHook implements IXposedHookLoadPackage {
                 @Override
                 public void run() {
                     try {
-                        android.content.Context ctx =
-                                AndroidAppHelper.currentApplication();
+                        // android.app.AndroidAppHelper 是隐藏 API，编译期不可见，走反射
+                        android.content.Context ctx = null;
+                        try {
+                            Class<?> at = Class.forName("android.app.ActivityThread");
+                            Object app = at.getMethod("currentApplication").invoke(null);
+                            if (app instanceof android.content.Context) {
+                                ctx = (android.content.Context) app;
+                            }
+                        } catch (Throwable ignored) {
+                        }
                         if (ctx == null) {
                             h.postDelayed(this, 1000L);
                             return;
