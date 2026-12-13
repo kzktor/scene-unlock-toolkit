@@ -1,10 +1,18 @@
-# build artifacts
+﻿# build artifacts
 lsposed-module/app/build/
 lsposed-module/build/
 lsposed-module/.gradle/
 lsposed-module/local.properties
+lsposed-module/.build/
+lsposed-module/dist/
 *.iml
 .idea/
+
+# adaptation tooling output
+daemon-patch/__pycache__/
+daemon-patch/fixture_alpha10/
+daemon-patch/scene_dump*
+scene_dump*/
 
 # secrets & local configs
 *.local.json

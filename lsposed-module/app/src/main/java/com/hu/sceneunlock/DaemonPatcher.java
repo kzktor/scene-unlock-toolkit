@@ -40,7 +40,7 @@ public final class DaemonPatcher {
 
     private static final String TAG = "SceneUnlock";
     private static final String ASSET_DIR = "assets/scene_patch/";
-    private static final String[] ASSETS = {"repatch.sh", "mempoke2", "memfd_patched.bin"};
+    private static final String[] ASSETS = {"repatch.sh", "mempoke2", "memfd_patched.bin", "patch.conf"};
     private static final String PATCH_DIR = "/data/local/tmp/scene_patch";
     private static final long COOLDOWN_MS = 60_000L;
 
@@ -134,6 +134,33 @@ public final class DaemonPatcher {
         }
     }
 
+    /** 当前进程是否已经成功给活着的 daemon 打过补丁 */
+    public static boolean isPatched() {
+        return sPatchedPid != null;
+    }
+
+    /**
+     * 阻塞等待补丁落地（供裁决漏斗"首次 activate 前先等补丁"用）。
+     * 期间会主动发起一次补丁请求；超时返回。
+     */
+    public static void awaitPatch(long timeoutMs) {
+        if (sPatchedPid != null) {
+            return;
+        }
+        requestPatch("gate: pre-activate");
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (sPatchedPid != null) {
+                return;
+            }
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
     public static void requestPatch(String why) {
         if (sBusy.get()) {
             log("patch request ignored (busy): " + why);
@@ -212,6 +239,9 @@ public final class DaemonPatcher {
             sPatchedPid = pidOut != null && pidOut.trim().matches("\\d+")
                     ? pidOut.trim() : null;
             log("patched daemon pid=" + sPatchedPid);
+            // daemon 已放行 → 让 App 重发一次 activate，否则 daemon 侧仍是过期态，
+            // 主页会显示专业版但实时数据全空（冷启时 activate 早于补丁完成）
+            MainHook.forceReauth();
         } else if (out != null && out.contains("differs from patch baseline")) {
             log("daemon binary changed, repatch aborted (offsets need relocation)");
         }
@@ -232,7 +262,9 @@ public final class DaemonPatcher {
             ZipEntry e;
             byte[] buf = new byte[65536];
             while ((e = zin.getNextEntry()) != null) {
-                String name = e.getName();
+                // aapt2 在 Windows 上会把 assets 子目录写成 "assets/scene_patch\file"，
+                // 这里统一成正斜杠再匹配，免得 PC 打包的 APK 在设备上抽不出文件。
+                String name = e.getName().replace('\\', '/');
                 if (!name.startsWith(ASSET_DIR) || e.isDirectory()) {
                     continue;
                 }

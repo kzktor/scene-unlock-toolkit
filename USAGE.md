@@ -19,11 +19,15 @@
 
 ## 支持版本
 
-| Scene 版本 | 支持情况 | 说明 |
-|---|---|---|
-| N1 2026.10 Alpha10 | ✅ 原生支持 | hook 表 + daemon 补丁偏移均适配 |
-| N1 2026.09 Alpha8 | ✅ 兼容支持 | 多候选 hook 表自动回退到旧类名 |
-| 其他版本 | ⚠️ 未适配 | 见[常见问题排查](#常见问题排查)第 6/7 条 |
+| Scene 版本 | App 侧（hook） | daemon 侧（补丁） | 说明 |
+|---|---|---|---|
+| N1 2026.12 Alpha1 | ✅ 原生支持 | ✅ 内置基线（0x2F2000） | 类名 `a.q40 / a.dv / a.e3 / a.lz1 / a.o80` |
+| N1 2026.10 Alpha10 | ✅ 原生支持 | ✅ 旧基线（0x2B9000） | 需把 `patch.conf` + `memfd_patched.bin` 换成 Alpha10 那套 |
+| N1 2026.09 Alpha8 | ✅ 兼容支持 | ✅ 旧基线 | 多候选 hook 表自动回退到旧类名 |
+| 其他版本 | ⚠️ 自动回退 | ⚠️ 未适配 | 见[常见问题排查](#常见问题排查)第 6/7 条，或 [ADAPT.md](daemon-patch/ADAPT.md) |
+
+> 一份模块只带一套 daemon 基线（`assets/scene_patch/`）。当前发布的 1.7-alpha1 带的是
+> **Alpha1** 基线；给 Alpha10 机器用时会出现 `baseline check ... abort`，换回对应基线即可。
 
 ## 环境要求
 
