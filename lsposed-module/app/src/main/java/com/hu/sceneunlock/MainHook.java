@@ -92,6 +92,14 @@ public class MainHook implements IXposedHookLoadPackage {
             {"a.s10", "O"},
             {"a.zz", "O"},
     };
+    /** ping：U(long) */
+    private static final String[][] CAND_PING = {
+            {"a.q40", "U"}, {"a.s10", "U"}, {"a.zz", "U"},
+    };
+    /** daemon 版本：o() */
+    private static final String[][] CAND_VER = {
+            {"a.q40", "o"}, {"a.s10", "o"}, {"a.zz", "o"},
+    };
     /** socket 生命周期：h() 关闭连接 */
     private static final String[][] CAND_SOCK = {
             {"a.q40", "h"},
@@ -181,6 +189,8 @@ public class MainHook implements IXposedHookLoadPackage {
         // 真没 daemon 时放行让它自己拉起来。
         tryAnyHookByName(cl, CAND_SOCK, 0, new DiagHook("SOCK"));
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
+        tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));
+        tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));
         tryHookKillallFilter(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
@@ -633,6 +643,32 @@ public class MainHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {
             }
             XposedBridge.log(TAG + ": socket closed (idle/exception path)");
+        }
+    }
+
+    /** 只测耗时：主线程上超过 50ms 就记一条，用于定位卡顿入口 */
+    private static final class TimingProbe extends XC_MethodHook {
+        private final String name;
+        private final ThreadLocal<Long> t0 = new ThreadLocal<Long>();
+
+        TimingProbe(String name) { this.name = name; }
+
+        @Override
+        protected void beforeHookedMethod(MethodHookParam param) {
+            t0.set(System.currentTimeMillis());
+        }
+
+        @Override
+        protected void afterHookedMethod(MethodHookParam param) {
+            Long s = t0.get();
+            t0.remove();
+            if (s == null) return;
+            long dt = System.currentTimeMillis() - s;
+            boolean main = Thread.currentThread() == android.os.Looper.getMainLooper().getThread();
+            if (dt >= 50 || main) {
+                XposedBridge.log(TAG + ": " + name + (main ? " [main]" : " [bg]")
+                        + " took " + dt + "ms");
+            }
         }
     }
 
