@@ -191,6 +191,8 @@ public class MainHook implements IXposedHookLoadPackage {
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
         // tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));   // 诊断用，已关
         // tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));  // 诊断用，已关
+        // startKeepStateConnected(cl);   // 实测无效，已停用
+        // tryHookPingAlwaysOk(cl);       // 实测无效，已停用
         tryHookKillallExec(cl);
         tryHookKillallFilter(cl);
 
@@ -602,6 +604,115 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * q40.U(long) 是"daemon 是否在线"的 ping。
+     * O() 里 U(32L) 成功且 A==3 时直接 return，永远走不到 killall + up.sh 那条重启路径；
+     * 我们这套的 daemon 会话是伪造的，ping 偶尔返回 false → 掉进 root 分支 → 杀 daemon 重启
+     * （实测每 ~126 秒一次、数据断 1.7~2.2 秒）。
+     * 这里：只要进程真的活着，就强制返回 true。
+     */
+    private static void tryHookPingAlwaysOk(ClassLoader cl) {
+        try {
+            Class<?> q = XposedHelpers.findClass("a.q40", cl);
+            int n = 0;
+            for (Method m : q.getDeclaredMethods()) {
+                if (!"U".equals(m.getName()) || m.getReturnType() != boolean.class
+                        || m.getParameterTypes().length != 1
+                        || m.getParameterTypes()[0] != long.class) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(param.getResult())) {
+                            return;
+                        }
+                        if (pidsAlive()) {
+                            param.setResult(Boolean.TRUE);
+                            XposedBridge.log(TAG + ": U() forced true (daemon alive)");
+                        }
+                    }
+                });
+                n++;
+            }
+            XposedBridge.log(TAG + ": q40.U ping hook x" + n);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": q40.U hook failed: " + t);
+        }
+    }
+
+    /**
+     * 把 q40.A（1=空闲 2=启动中 3=已连接 4=?）维持在 3。
+     * O() / R() 里只有 A==1 才会去 killall + up.sh；保持 3 就等于"daemon 一直是好的"，
+     * App 不会再去重启它（正版正是这个状态，所以不会出现每 2 分钟的换代）。
+     */
+    private static void startKeepStateConnected(final ClassLoader cl) {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                java.lang.reflect.Field fa = null;
+                Class<?> q = null;
+                try {
+                    q = XposedHelpers.findClass("a.q40", cl);
+                    fa = q.getDeclaredField("A");
+                    fa.setAccessible(true);
+                } catch (Throwable t2) {
+                    XposedBridge.log(TAG + ": state keep failed: " + t2);
+                    return;
+                }
+                for (;;) {
+                    try {
+                        Thread.sleep(3_000L);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    try {
+                        int cur = fa.getInt(null);
+                        if (cur != 3 && pidsAlive()) {
+                            fa.setInt(null, 3);
+                            XposedBridge.log(TAG + ": state A " + cur + " -> 3 (daemon alive)");
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }, "SceneUnlock-StateKeep");
+        t.setDaemon(true);
+        t.start();
+        XposedBridge.log(TAG + ": state keeper started");
+    }
+
+    /** 进程是否真的存在（不需要 root：/proc 里能读到自己的 app 进程集合即可） */
+    static boolean pidsAlive() {
+        try {
+            java.io.File f = new java.io.File("/proc");
+            String[] ps = f.list();
+            if (ps == null) {
+                return false;
+            }
+            for (String p : ps) {
+                if (p.isEmpty() || p.charAt(0) < '0' || p.charAt(0) > '9') {
+                    continue;
+                }
+                try {
+                    byte[] raw = new byte[128];
+                    java.io.FileInputStream in = new java.io.FileInputStream("/proc/" + p + "/cmdline");
+                    int len = in.read(raw);
+                    in.close();
+                    if (len > 0) {
+                        String cmd = new String(raw, 0, len, "UTF-8");
+                        if (cmd.contains("scene-daemon")) {
+                            return true;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     /** e3 状态机在 root 模式分支里执行 q40.m("killall scene-daemon")，把 daemon 杀掉重启 */
     private static void tryHookKillallExec(ClassLoader cl) {
         try {
@@ -646,6 +757,14 @@ public class MainHook implements IXposedHookLoadPackage {
         public void write(byte[] b, int off, int len) throws java.io.IOException {
             if (len > 0 && len <= 4096) {
                 String s = new String(b, off, len, java.nio.charset.StandardCharsets.UTF_8);
+                if (s.contains("up.sh") && !s.contains("UP.SH LOGGED")) {
+                    StackTraceElement[] st = new Throwable().getStackTrace();
+                    StringBuilder sb = new StringBuilder("UP.SH CALLER:");
+                    for (int i = 1; i < st.length && i < 14; i++) {
+                        sb.append("\n    ").append(st[i]);
+                    }
+                    XposedBridge.log(TAG + ": " + sb);
+                }
                 boolean changed = false;
                 if (s.contains("killall scene-daemon")) {
                     s = s.replace("killall scene-daemon", "echo skip-daemon-kill");
@@ -657,6 +776,7 @@ public class MainHook implements IXposedHookLoadPackage {
                 if (changed) {
                     byte[] nb = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
                     String t = s.trim().replace('\n', ' ');
+
                     XposedBridge.log(TAG + ": stream -> " + t.substring(0, Math.min(t.length(), 130)));
                     out.write(nb, 0, nb.length);
                     return;
