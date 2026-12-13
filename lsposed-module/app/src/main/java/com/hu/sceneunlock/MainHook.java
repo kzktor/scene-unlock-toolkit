@@ -92,14 +92,6 @@ public class MainHook implements IXposedHookLoadPackage {
             {"a.s10", "O"},
             {"a.zz", "O"},
     };
-    /** ping：U(long) */
-    private static final String[][] CAND_PING = {
-            {"a.q40", "U"}, {"a.s10", "U"}, {"a.zz", "U"},
-    };
-    /** daemon 版本：o() */
-    private static final String[][] CAND_VER = {
-            {"a.q40", "o"}, {"a.s10", "o"}, {"a.zz", "o"},
-    };
     /** socket 生命周期：h() 关闭连接 */
     private static final String[][] CAND_SOCK = {
             {"a.q40", "h"},
@@ -182,31 +174,20 @@ public class MainHook implements IXposedHookLoadPackage {
 
         // ---- 诊断探针：定位守护进程数据通道（请求/加密，仅打日志）----
         tryAnyHookByName(cl, CAND_REQ, 3, new MainThreadGuardHook());
-        tryAnyHookByName(cl, CAND_ENC, 1, new DiagHook("ENC"));
         // daemon 生命周期探针：谁在拉起 / 谁在关 socket / 谁在重连
         // 拦截 O(boolean)：App 的 KeepAliveService 会周期性 killall+重开 daemon，
         // 把会话授权打断（Unknown error + 数据停更）。只有"当前 daemon 已被补过"才拦，
         // 真没 daemon 时放行让它自己拉起来。
-        tryAnyHookByName(cl, CAND_SOCK, 0, new DiagHook("SOCK"));
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
         // tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));   // 诊断用，已关
         // tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));  // 诊断用，已关
-        // startKeepStateConnected(cl);   // 实测无效，已停用
-        // tryHookExecArgs(cl);   // 方案A：会破坏 App 的启动握手，已停用
         tryHookForceNonAdbStart(cl);
-        // tryHookPingAlwaysOk(cl);       // 实测无效，已停用
-        tryHookKillallExec(cl);
-        tryHookKillallFilter(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
-        // tryHookUiBroad(cl);   // 诊断用，已关：a.lz1 有 27 个方法，部分每帧调用
-        // startOverlayRescue(cl);   // 会重复创建悬浮窗，已撤
         // forceMiniOverlayOff(cl);   // 用户要求不改：不做任何偏好写入
         tryHookNoBlankText(cl);
-        // tryHookMonitorMini(cl);   // 强制四个偏好为 true 会让熄屏/亮屏后创建全部悬浮窗，已撤
         tryHookLz1Text(cl);
         tryHookToast(cl);     // 只记录文案，不拦截
-        // tryHookChannelClose(cl);  // 诊断用，已关：每次 close 都构造 Throwable 栈
         ensurePatcherAttached();
         startUiWatchdog();
         tryHookServerDispatch(cl);
@@ -581,31 +562,6 @@ public class MainHook implements IXposedHookLoadPackage {
      * 这里 hook java.lang.UNIXProcess#getOutputStream，把写进子进程 stdin 的字节过一遍：
      * 出现 killall scene-daemon 就替换成 echo（保留行数，避免把后续脚本的时序打乱）。
      */
-    private static void tryHookKillallFilter(ClassLoader cl) {
-        try {
-            Class<?> pc = XposedHelpers.findClass("java.lang.UNIXProcess", cl);
-            int hit = 0;
-            for (Method m : pc.getDeclaredMethods()) {
-                if (!"getOutputStream".equals(m.getName()) || m.getParameterTypes().length != 0) {
-                    continue;
-                }
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        Object r = param.getResult();
-                        if (r instanceof java.io.OutputStream) {
-                            param.setResult(new KillallFilterStream((java.io.OutputStream) r));
-                        }
-                    }
-                });
-                hit++;
-            }
-            XposedBridge.log(TAG + ": killall filter hooked x" + hit);
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": killall filter FAILED: " + t);
-        }
-    }
-
     /**
      * q40.U(long) 是"daemon 是否在线"的 ping。
      * O() 里 U(32L) 成功且 A==3 时直接 return，永远走不到 killall + up.sh 那条重启路径；
@@ -613,110 +569,10 @@ public class MainHook implements IXposedHookLoadPackage {
      * （实测每 ~126 秒一次、数据断 1.7~2.2 秒）。
      * 这里：只要进程真的活着，就强制返回 true。
      */
-    private static void tryHookPingAlwaysOk(ClassLoader cl) {
-        try {
-            Class<?> q = XposedHelpers.findClass("a.q40", cl);
-            int n = 0;
-            for (Method m : q.getDeclaredMethods()) {
-                if (!"U".equals(m.getName()) || m.getReturnType() != boolean.class
-                        || m.getParameterTypes().length != 1
-                        || m.getParameterTypes()[0] != long.class) {
-                    continue;
-                }
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (Boolean.TRUE.equals(param.getResult())) {
-                            return;
-                        }
-                        if (pidsAlive()) {
-                            param.setResult(Boolean.TRUE);
-                            XposedBridge.log(TAG + ": U() forced true (daemon alive)");
-                        }
-                    }
-                });
-                n++;
-            }
-            XposedBridge.log(TAG + ": q40.U ping hook x" + n);
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": q40.U hook failed: " + t);
-        }
-    }
-
     /**
      * 在命令参数层把 up.sh 换成我们的副本（保留 PID 握手、去掉 killall -9）。
      * 覆盖 Runtime.exec 各重载与 ProcessBuilder.start。
      */
-    private static void tryHookExecArgs(ClassLoader cl) {
-        try {
-            Class<?> rt = XposedHelpers.findClass("java.lang.Runtime", cl);
-            for (final Method m : rt.getDeclaredMethods()) {
-                if (!"exec".equals(m.getName())) {
-                    continue;
-                }
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        rewriteArgs(param.args);
-                    }
-                });
-            }
-            Class<?> pb = XposedHelpers.findClass("java.lang.ProcessBuilder", cl);
-            for (final Method m : pb.getDeclaredMethods()) {
-                if (!"start".equals(m.getName()) || m.getParameterTypes().length != 0) {
-                    continue;
-                }
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        try {
-                            Object self = param.thisObject;
-                            Object cmdObj = XposedHelpers.callMethod(self, "command");
-                            if (cmdObj instanceof java.util.List) {
-                                @SuppressWarnings("unchecked")
-                                java.util.List<Object> list = (java.util.List<Object>) cmdObj;
-                                for (int i = 0; i < list.size(); i++) {
-                                    Object v = list.get(i);
-                                    if (v instanceof String && ((String) v).contains("/files/up.sh")) {
-                                        list.set(i, NO_KILL_UP);
-                                        XposedBridge.log(TAG + ": exec arg up.sh -> nokill");
-                                    }
-                                }
-                            }
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                });
-            }
-            XposedBridge.log(TAG + ": exec-args hook installed");
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": exec-args hook failed: " + t);
-        }
-    }
-
-    private static void rewriteArgs(Object[] args) {
-        try {
-            for (int i = 0; i < args.length; i++) {
-                Object v = args[i];
-                if (v instanceof String && ((String) v).contains("/files/up.sh")) {
-                    args[i] = ((String) v).replace("/data/data/com.omarea.vtools/files/up.sh", NO_KILL_UP)
-                            .replace("/data/user/0/com.omarea.vtools/files/up.sh", NO_KILL_UP);
-                    XposedBridge.log(TAG + ": exec arg rewritten");
-                } else if (v instanceof String[]) {
-                    String[] arr = (String[]) v;
-                    for (int j = 0; j < arr.length; j++) {
-                        if (arr[j] != null && arr[j].contains("/files/up.sh")) {
-                            arr[j] = arr[j].replace("/data/data/com.omarea.vtools/files/up.sh", NO_KILL_UP)
-                                    .replace("/data/user/0/com.omarea.vtools/files/up.sh", NO_KILL_UP);
-                            XposedBridge.log(TAG + ": exec argv rewritten");
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
     /**
      * q40.O(boolean) 的 true 分支才是"写 killall scene-daemon + sh up.sh"那条路
      * （R() 里 O(str2.equals("adb"))，su 形态被判成 adb 时触发）。
@@ -735,13 +591,6 @@ public class MainHook implements IXposedHookLoadPackage {
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        // 取证：记录每次进入 O() 的调用栈，定位是谁在周期性触发重启
-                        StackTraceElement[] st = new Throwable().getStackTrace();
-                        StringBuilder sb = new StringBuilder("O() called by:");
-                        for (int i = 1; i < st.length && i < 12; i++) {
-                            sb.append("\n    ").append(st[i]);
-                        }
-                        XposedBridge.log(TAG + ": " + sb);
                         // daemon 活着就直接判成功：整个函数体（killall + sh up.sh）都不执行
                         if (pidsAlive()) {
                             param.setResult(Boolean.TRUE);
@@ -766,42 +615,6 @@ public class MainHook implements IXposedHookLoadPackage {
      * O() / R() 里只有 A==1 才会去 killall + up.sh；保持 3 就等于"daemon 一直是好的"，
      * App 不会再去重启它（正版正是这个状态，所以不会出现每 2 分钟的换代）。
      */
-    private static void startKeepStateConnected(final ClassLoader cl) {
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                java.lang.reflect.Field fa = null;
-                Class<?> q = null;
-                try {
-                    q = XposedHelpers.findClass("a.q40", cl);
-                    fa = q.getDeclaredField("A");
-                    fa.setAccessible(true);
-                } catch (Throwable t2) {
-                    XposedBridge.log(TAG + ": state keep failed: " + t2);
-                    return;
-                }
-                for (;;) {
-                    try {
-                        Thread.sleep(3_000L);
-                    } catch (InterruptedException e) {
-                        return;
-                    }
-                    try {
-                        int cur = fa.getInt(null);
-                        if (cur != 3 && pidsAlive()) {
-                            fa.setInt(null, 3);
-                            XposedBridge.log(TAG + ": state A " + cur + " -> 3 (daemon alive)");
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }
-        }, "SceneUnlock-StateKeep");
-        t.setDaemon(true);
-        t.start();
-        XposedBridge.log(TAG + ": state keeper started");
-    }
-
     /**
      * daemon 是否可用：**不要用 /proc**（普通 App 读不到 root 进程的 cmdline，
      * 实测 pidsAlive() 永远返回 false，导致 O() 短路从未生效 → App 照常跑 up.sh → killall -9）。
@@ -821,33 +634,6 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     /** e3 状态机在 root 模式分支里执行 q40.m("killall scene-daemon")，把 daemon 杀掉重启 */
-    private static void tryHookKillallExec(ClassLoader cl) {
-        try {
-            Class<?> q = XposedHelpers.findClass("a.q40", cl);
-            int n = 0;
-            for (Method m : q.getDeclaredMethods()) {
-                if (!"m".equals(m.getName()) || m.getParameterTypes().length != 1
-                        || m.getParameterTypes()[0] != String.class) {
-                    continue;
-                }
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        Object a = param.args[0];
-                        if (a instanceof String && isDaemonKill((String) a)) {
-                            param.setResult(null);
-                            XposedBridge.log(TAG + ": blocked q40.m killall scene-daemon");
-                        }
-                    }
-                });
-                n++;
-            }
-            XposedBridge.log(TAG + ": q40.m killall hook x" + n);
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": q40.m hook failed: " + t);
-        }
-    }
-
     private static final class KillallFilterStream extends java.io.OutputStream {
         private final java.io.OutputStream out;
 
@@ -942,58 +728,6 @@ public class MainHook implements IXposedHookLoadPackage {
      *   - 一律把文案写进日志（便于定位到底是哪句提示）
      *   - 命中黑名单就整条吞掉（setResult(null)）
      */
-    private static void tryHookUiBroad(ClassLoader cl) {
-        for (String cls : CAND_UI) {
-            try {
-                Class<?> ui = XposedHelpers.findClass(cls, cl);
-                int n = 0;
-                for (final Method m : ui.getDeclaredMethods()) {
-                    if (!java.lang.reflect.Modifier.isStatic(m.getModifiers())) {
-                        continue;
-                    }
-                    final Class<?>[] ps = m.getParameterTypes();
-                    boolean hasText = false;
-                    for (Class<?> c : ps) {
-                        if (c == String.class || c == CharSequence.class) {
-                            hasText = true;
-                            break;
-                        }
-                    }
-                    if (!hasText) {
-                        continue;
-                    }
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            for (Object a : param.args) {
-                                if (!(a instanceof CharSequence)) {
-                                    continue;
-                                }
-                                String txt = a.toString();
-                                if (txt.length() < 2) {
-                                    continue;
-                                }
-                                if (popupBlocked(txt)) {
-                                    param.setResult(null);
-                                    XposedBridge.log(TAG + ": ui suppressed (" + m.getName()
-                                            + ") text=" + txt.replace('\n', ' '));
-                                    return;
-                                }
-                                // 非拦截项不写日志：logcat 写入本身有开销，
-                                // 界面每帧刷一次会把主线程拖慢
-                                
-                            }
-                        }
-                    });
-                    n++;
-                }
-                XposedBridge.log(TAG + ": ui broad hooks " + cls + " x" + n);
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + ": ui broad hook FAILED " + cls + ": " + t);
-            }
-        }
-    }
-
     private static final java.util.Map<Integer, String> LAST_TEXT =
             new java.util.concurrent.ConcurrentHashMap<Integer, String>();
 
@@ -1055,7 +789,6 @@ public class MainHook implements IXposedHookLoadPackage {
         return killer && c.contains("scene-daemon");
     }
 
-    private static final String NO_KILL_UP = "/data/local/tmp/scene_patch/up_nokill.sh";
     private static volatile boolean sInCloseSocket = false;
 
     /** 强制关闭 daemon socket（重新连接用）；跳过 SocketKeepHook 的"保留"逻辑 */
@@ -1078,79 +811,6 @@ public class MainHook implements IXposedHookLoadPackage {
      * （nj0 因为有 Timer 会自救，所以只剩 CPU/GPU 那个还在）。
      * 这里每 5 秒检查：静态 View 字段没有 parent（已被摘）→ 清开关 → 重新显示。
      */
-    private static void startOverlayRescue(final ClassLoader cl) {
-        final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
-        ui.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                String[][] comps = {
-                        {"a.ij0", "c", "p", "o"},
-                        {"a.cj0", "b", "E", "D"},
-                        {"a.bj0", "b", "f", "e"},
-                };
-                {
-                    for (String[] c : comps) {
-                        try {
-                            Class<?> k = XposedHelpers.findClass(c[0], cl);
-                            java.lang.reflect.Field vf = null;
-                            java.lang.reflect.Field bf = null;
-                            for (java.lang.reflect.Field f : k.getDeclaredFields()) {
-                                if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
-                                    continue;
-                                }
-                                if (android.view.View.class.isAssignableFrom(f.getType())) {
-                                    vf = f;
-                                } else if (f.getType() == Boolean.class
-                                        && !java.lang.reflect.Modifier.isFinal(f.getModifiers())) {
-                                    bf = f;
-                                }
-                            }
-                            if (vf == null || bf == null) {
-                                continue;
-                            }
-                            vf.setAccessible(true);
-                            bf.setAccessible(true);
-                            Object v = vf.get(null);
-                            boolean attached = v instanceof android.view.View
-                                    && ((android.view.View) v).getParent() != null;
-                            if (attached) {
-                                continue;
-                            }
-                            Object flag = bf.get(null);
-                            if (Boolean.TRUE.equals(flag)) {
-                                bf.set(null, Boolean.FALSE);   // 清掉"已显示"标志
-                                XposedBridge.log(TAG + ": overlay rescue " + c[0]
-                                        + " (flag reset)");
-                            }
-                            Method show = null;
-                            for (Method m2 : k.getDeclaredMethods()) {
-                                if (m2.getName().equals(c[1]) && m2.getParameterTypes().length == 0) {
-                                    show = m2;
-                                    break;
-                                }
-                            }
-                            if (show != null) {
-                                show.setAccessible(true);
-                                Object inst;
-                                try {
-                                    inst = k.getDeclaredConstructor(android.content.Context.class)
-                                            .newInstance(currentContext());
-                                } catch (Throwable t2) {
-                                    inst = null;
-                                }
-                                show.invoke(inst);
-                                XposedBridge.log(TAG + ": overlay rescue " + c[0] + " re-shown");
-                            }
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                }
-                ui.postDelayed(this, 5_000L);   // 主线程循环，5 秒一次
-            }
-        }, 5_000L);
-        XposedBridge.log(TAG + ": overlay rescue started (main thread)");
-    }
-
     private static android.content.Context currentContext() {
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
@@ -1169,28 +829,6 @@ public class MainHook implements IXposedHookLoadPackage {
      * 之后即使没主动开也会一直在，表现为"悬浮窗只剩 CPU/GPU 两个值"。
      * 这里只关迷你窗，不动完整窗和其它窗口。
      */
-    private static void forceMiniOverlayOff(final ClassLoader cl) {
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    Thread.sleep(1500L);
-                    Class<?> ui = XposedHelpers.findClass("a.lz1", cl);
-                    for (Method m : ui.getDeclaredMethods()) {
-                        Class<?>[] ps = m.getParameterTypes();
-                        if (ps.length == 2 && ps[0] == String.class && ps[1] == boolean.class) {
-                            m.setAccessible(true);
-                            m.invoke(null, "monitor_mini", Boolean.FALSE);
-                        }
-                    }
-                    XposedBridge.log(TAG + ": monitor_mini reset to false");
-                } catch (Throwable t) {
-                    XposedBridge.log(TAG + ": monitor_mini reset failed: " + t);
-                }
-            }
-        }, "SceneUnlock-MiniOff").start();
-    }
-
     /**
      * 悬浮窗文字不允许被清空。
      * 高负载/请求失败时 a.nj0 的 Timer 会拿空值 → setText("") → 圆环还在、文字整块消失。
@@ -1267,54 +905,6 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     /** 禁掉悬浮窗的"精简/迷你"模式：读永远 false，写直接丢弃 */
-    private static void tryHookMonitorMini(ClassLoader cl) {
-        try {
-            Class<?> ui = XposedHelpers.findClass("a.lz1", cl);
-            int r = 0, w = 0;
-            for (final Method m : ui.getDeclaredMethods()) {
-                Class<?>[] ps = m.getParameterTypes();
-                if (ps.length != 2 || ps[0] != String.class || ps[1] != boolean.class) {
-                    continue;
-                }
-                boolean reader = m.getReturnType() == boolean.class;
-                if (!m.getName().equals("t") && !m.getName().equals("N")) {
-                    continue;
-                }
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        Object k = param.args.length > 0 ? param.args[0] : null;
-                        if (k == null) {
-                            return;
-                        }
-                        String key = k.toString();
-                        // 悬浮窗由多个独立窗口组成，重建时按这些偏好项决定建哪几个。
-                        // 一律读成 true：任何一次重建都会把四个窗口全部拉回来。
-                        if (!key.equals("monitor_mini") && !key.equals("monitor_fps")
-                                && !key.equals("monitor_general")
-                                && !key.equals("monitor_general2")) {
-                            return;
-                        }
-                        if (m.getReturnType() == boolean.class) {
-                            param.setResult(Boolean.TRUE);    // 读：永远开
-                        } else {
-                            param.setResult(null);            // 写：丢弃
-                        }
-                        XposedBridge.log(TAG + ": " + key + " forced on (" + m.getName() + ")");
-                    }
-                });
-                if (reader) {
-                    r++;
-                } else {
-                    w++;
-                }
-            }
-            XposedBridge.log(TAG + ": monitor_mini hooks read=" + r + " write=" + w);
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": monitor_mini hook failed: " + t);
-        }
-    }
-
     /** 只挂 a.lz1 里真正弹提示的三个方法，记录文案（不拦截） */
     private static void tryHookLz1Text(ClassLoader cl) {
         try {
@@ -1364,35 +954,6 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     /** 记录是谁关的 SocketChannel（栈里能直接看到调用方） */
-    private static void tryHookChannelClose(ClassLoader cl) {
-        for (String name : new String[]{"sun.nio.ch.SocketChannelImpl",
-                "java.nio.channels.spi.AbstractInterruptibleChannel"}) {
-            try {
-                Class<?> c = XposedHelpers.findClass(name, cl);
-                for (Method m : c.getDeclaredMethods()) {
-                    if (!"close".equals(m.getName()) || m.getParameterTypes().length != 0) {
-                        continue;
-                    }
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            StackTraceElement[] st = new Throwable().getStackTrace();
-                            StringBuilder sb = new StringBuilder("CHANNEL CLOSE by:");
-                            for (int i = 1; i < st.length && i < 9; i++) {
-                                sb.append("\n    ").append(st[i]);
-                            }
-                            XposedBridge.log(TAG + ": " + sb);
-                        }
-                    });
-                    XposedBridge.log(TAG + ": channel-close probe on " + name);
-                    break;
-                }
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + ": channel probe " + name + " failed: " + t);
-            }
-        }
-    }
-
     private static volatile boolean sAttachFallbackDone = false;
 
     /**
@@ -1491,31 +1052,6 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     /** 只测耗时：主线程上超过 50ms 就记一条，用于定位卡顿入口 */
-    private static final class TimingProbe extends XC_MethodHook {
-        private final String name;
-        private final ThreadLocal<Long> t0 = new ThreadLocal<Long>();
-
-        TimingProbe(String name) { this.name = name; }
-
-        @Override
-        protected void beforeHookedMethod(MethodHookParam param) {
-            t0.set(System.currentTimeMillis());
-        }
-
-        @Override
-        protected void afterHookedMethod(MethodHookParam param) {
-            Long s = t0.get();
-            t0.remove();
-            if (s == null) return;
-            long dt = System.currentTimeMillis() - s;
-            boolean main = Thread.currentThread() == android.os.Looper.getMainLooper().getThread();
-            if (dt >= 50 || main) {
-                XposedBridge.log(TAG + ": " + name + (main ? " [main]" : " [bg]")
-                        + " took " + dt + "ms");
-            }
-        }
-    }
-
     private static final class DaemonStartHook extends XC_MethodHook {
         @Override
         protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
@@ -1696,56 +1232,6 @@ public class MainHook implements IXposedHookLoadPackage {
     }
     private static final java.util.concurrent.ConcurrentHashMap<String, String> LAST_OK =
             new java.util.concurrent.ConcurrentHashMap<String, String>();
-
-    private static final class DiagHook extends XC_MethodHook {
-        private final String tag;
-
-        DiagHook(String tag) { this.tag = tag; }
-
-        @Override
-        protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-            Object[] a = param.args;
-            StringBuilder sb = new StringBuilder(tag).append(' ');
-            if ("REQ".equals(tag)) {
-                Object r = param.getResult();
-                if (r instanceof String && ((String) r).length() > 0
-                        && !"error".equals(r)) {
-                    sLastOk = System.currentTimeMillis();
-                }
-                if (r == null || "".equals(r)) {
-                    nudge();     // 数据通道空了 → 续一次会话（限流 10s）
-                }
-                sb.append("id=").append(trunc(r, 24))
-                  .append(" action=").append(trunc(a.length > 0 ? a[0] : null, 32))
-                  .append(" payload=").append(trunc(a.length > 1 ? a[1] : null, 120));
-            } else if ("START".equals(tag) || "SOCK".equals(tag)) {
-                String caller = "?";
-                StackTraceElement[] st = Thread.currentThread().getStackTrace();
-                for (int i = 2; i < st.length && i < 16; i++) {
-                    String cn = st[i].getClassName();
-                    if (cn.startsWith("de.robv") || cn.startsWith("com.hu.sceneunlock")
-                            || cn.startsWith("java.lang.Thread")) {
-                        continue;
-                    }
-                    caller = cn + "." + st[i].getMethodName();
-                    break;
-                }
-                sb.append("called by ").append(caller)
-                  .append(" ret=").append(trunc(param.getResult(), 16));
-            } else if ("RESP".equals(tag)) {
-                sb.append("id=").append(trunc(a.length > 0 ? a[0] : null, 24))
-                  .append(" data=").append(trunc(a.length > 1 ? a[1] : null, 200));
-            } else if ("TCP".equals(tag)) {
-                sb.append("ok=").append(param.getResult())
-                  .append(" cmd=").append(trunc(a.length > 1 ? a[1] : null, 80));
-            } else {
-                sb.append("in=").append(trunc(a.length > 0 ? a[0] : null, 60))
-                  .append(" out=").append(trunc(param.getResult(), 24));
-            }
-            XposedBridge.log(TAG + ": " + sb);
-        }
-    }
-
     /** 精确签名 hook，命中返回 true（多候选遍历用） */
     private static boolean tryHook(ClassLoader cl, String className, String methodName,
                                    Class<?>[] sig, XC_MethodHook hook) {
