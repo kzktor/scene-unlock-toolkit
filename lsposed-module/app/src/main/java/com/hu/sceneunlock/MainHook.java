@@ -782,19 +782,27 @@ public class MainHook implements IXposedHookLoadPackage {
             long t0 = System.currentTimeMillis();
             try {
                 Object res = f.get(WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+                if (res instanceof String) {
+                    LAST_OK.put(action, (String) res);
+                }
                 param.setResult(res);
                 XposedBridge.log(TAG + ": [main] action=" + action + " took "
                         + (System.currentTimeMillis() - t0) + "ms");
             } catch (Throwable te) {
                 f.cancel(true);
-                param.setResult("error");
+                // 超时：优先返回该 action 上一次的成功结果（界面不闪、不弹错），
+                // 没有缓存才退回 error 交给下一轮
+                String cached = LAST_OK.get(action);
+                param.setResult(cached != null ? cached : "error");
                 XposedBridge.log(TAG + ": [main] action=" + action + " deferred after "
-                        + WAIT_MS + "ms");
+                        + WAIT_MS + "ms" + (cached != null ? " -> stale cache" : " -> error"));
             }
         }
     }
 
     private static volatile long sLastOk = 0L;
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> LAST_OK =
+            new java.util.concurrent.ConcurrentHashMap<String, String>();
 
     private static final class DiagHook extends XC_MethodHook {
         private final String tag;
