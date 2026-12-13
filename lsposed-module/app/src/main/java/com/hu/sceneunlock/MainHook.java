@@ -187,7 +187,7 @@ public class MainHook implements IXposedHookLoadPackage {
         // 拦截 O(boolean)：App 的 KeepAliveService 会周期性 killall+重开 daemon，
         // 把会话授权打断（Unknown error + 数据停更）。只有"当前 daemon 已被补过"才拦，
         // 真没 daemon 时放行让它自己拉起来。
-        tryAnyHookByName(cl, CAND_SOCK, 0, new SocketKeepHook());
+        tryAnyHookByName(cl, CAND_SOCK, 0, new DiagHook("SOCK"));
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
         tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));
         tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));
