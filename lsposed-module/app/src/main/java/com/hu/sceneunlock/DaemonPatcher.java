@@ -121,7 +121,8 @@ public final class DaemonPatcher {
                         return;
                     }
                     try {
-                        if (!isDaemonAliveFast()) {
+                        String cachedPid0 = getPidCached();
+                        if (cachedPid0 == null) {
                             // daemon 不在了（被 kill / 启动失败）：自己直接起二进制。
                             // 不走 up.sh —— 里面有 am start，会把界面重新拉起、看着像闪一下。
                             if (++sMissRounds >= 1) {
@@ -131,7 +132,7 @@ public final class DaemonPatcher {
                             continue;
                         }
                         sMissRounds = 0;
-                        String pid = execSu("pgrep -o scene-daemon", 5);
+                        String pid = cachedPid0;
                         if (pid == null) {
                             continue;
                         }
@@ -242,9 +243,11 @@ public final class DaemonPatcher {
 
     public static boolean isDaemonAliveFast() {
         long now = System.currentTimeMillis();
-        if (now - sFastAt < 3000L) {
+        if (now - sFastAt < 10_000L) {
             return sFastAlive;
         }
+        // 注意：不能靠端口判活——daemon 空闲时不 listen（repatch 会打印 "14754 not listening"）。
+        // 用 pgrep，但缓存 10 秒，su 从 30 次/分降到 6 次/分。
         String out = execSu("pgrep -o scene-daemon", 5);
         sFastAlive = out != null && out.trim().matches("\\d+");
         sFastAt = now;
@@ -373,6 +376,9 @@ public final class DaemonPatcher {
     }
 
     private static void patchNow() throws Exception {
+        if (System.currentTimeMillis() < sCooldownUntil) {
+            return;                       // 冷却中，别再来
+        }
         Context ctx = ensureContext();
         if (ctx == null) {
             log("patch aborted: no context");
@@ -399,12 +405,30 @@ public final class DaemonPatcher {
                     ? pidOut.trim() : null;
             log("patched daemon pid=" + sPatchedPid);
             writeMarker(sPatchedPid);
+            sCooldownUntil = 0L;
+            sLastFailReason = null;
             // daemon 的授权是会话级的：补丁打完后必须让 App 重新 activate 一次，
             // 否则 daemon 侧仍是过期态，界面会弹 Unknown error、数据再也不刷新。
             MainHook.clearLicenseCache();
             MainHook.reactivate();
         } else if (out != null && out.contains("differs from patch baseline")) {
             log("daemon binary changed, repatch aborted (offsets need relocation)");
+            sCooldownUntil = System.currentTimeMillis() + 60_000L;
+        } else if (out != null && out.contains("memfd code mapping not found")) {
+            // daemon 刚起来、UPX 还没把代码 memfd 映射出来：等它一下，别连着刷
+            String reason = "memfd-not-ready";
+            if (!reason.equals(sLastFailReason)) {
+                sLastFailReason = reason;
+                log("repatch: daemon not unpacked yet (memfd missing) -> backoff 15s");
+            }
+            sCooldownUntil = System.currentTimeMillis() + 15_000L;
+        } else {
+            String reason = out == null ? "null-output" : out.trim();
+            if (!reason.equals(sLastFailReason)) {
+                sLastFailReason = reason;
+                log("repatch failed: " + reason);
+            }
+            sCooldownUntil = System.currentTimeMillis() + 15_000L;
         }
     }
 
@@ -469,6 +493,9 @@ public final class DaemonPatcher {
      */
     private static volatile long sLastExempt = 0L;
     private static volatile long sLastSessionRefresh = 0L;
+    /** repatch 失败后的冷却时间：避免每 2 秒猛冲（实测 4 分钟 166 次 su） */
+    private static volatile long sCooldownUntil = 0L;
+    private static volatile String sLastFailReason = null;
 
     private static void applyBackgroundExemption() {
         long now = System.currentTimeMillis();
@@ -484,6 +511,58 @@ public final class DaemonPatcher {
         String out = execSu(cmd, 15);
         log("background exemption: " + (out == null ? "(null)" : out.trim()));
     }
+
+    private static volatile String sCachedPid = null;
+    private static volatile long sCachedPidAt = 0L;
+
+    /** pid 缓存 5 秒：看门狗每 2 秒一轮，没必要每轮都 fork 一个 su 去 pgrep */
+    private static String getPidCached() {
+        long now = System.currentTimeMillis();
+        if (sCachedPid != null && now - sCachedPidAt < 5_000L) {
+            return sCachedPid;
+        }
+        String out = execSu("pgrep -o scene-daemon", 5);
+        if (out != null && out.trim().matches("\\d+")) {
+            sCachedPid = out.trim();
+        } else {
+            sCachedPid = null;
+        }
+        sCachedPidAt = now;
+        return sCachedPid;
+    }
+
+    /** 端口探活：连得上 14754 就认为 daemon 活着（不需要 root，也不 fork su） */
+    private static boolean portAlive() {
+        java.net.Socket so = null;
+        try {
+            so = new java.net.Socket();
+            so.connect(new java.net.InetSocketAddress("127.0.0.1", 14754), 300);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            try {
+                if (so != null) {
+                    so.close();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** 是否真的需要 pid：只有"该打补丁"的时候才去 pgrep */
+    private static boolean shouldCheckPid() {
+        if (!portAlive()) {
+            return false;
+        }
+        if (sPatchedPid == null) {
+            return true;                       // 还没打过
+        }
+        long now = System.currentTimeMillis();
+        return now - sLastPidCheck > 60_000L;  // 每分钟确认一次 pid 是否换了
+    }
+
+    private static volatile long sLastPidCheck = 0L;
 
     /** 直接执行 /data/local/tmp/scene-daemon（App 的 up.sh 早就把它准备好了） */
     private static void startDaemonDirect() {
