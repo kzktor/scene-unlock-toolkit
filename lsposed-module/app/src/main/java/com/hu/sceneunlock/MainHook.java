@@ -667,12 +667,19 @@ public class MainHook implements IXposedHookLoadPackage {
      * 让 UI 立即拿到结果（下一轮会补），不再把界面顶住。
      */
     private static final class MainThreadGuardHook extends XC_MethodHook {
-        private static final long WAIT_MS = 300L;
+        private static final long WAIT_MS = 900L;
 
         @Override
         protected void beforeHookedMethod(final MethodHookParam param) throws Throwable {
             final Object[] a = param.args;
             Object r0 = param.getResult();
+            // 把 App 传的读超时抬高（2500/2000 这类偏紧），减少"慢一点就报错"
+            if (a.length > 2 && a[2] instanceof Long) {
+                long to = (Long) a[2];
+                if (to > 0 && to < 5000L) {
+                    a[2] = 5000L;
+                }
+            }
             final String action = a.length > 0 && a[0] instanceof String ? (String) a[0] : "?";
             boolean main = Thread.currentThread() == android.os.Looper.getMainLooper().getThread();
             if (!main) {
