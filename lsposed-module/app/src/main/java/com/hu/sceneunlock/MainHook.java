@@ -791,8 +791,24 @@ public class MainHook implements IXposedHookLoadPackage {
             if (!verbose) {
                 return;
             }
-            // 不再阻塞等待补丁：那会拖慢启动（表现为"启动后马上卡一下"）。
-            // 首帧靠裁决改写放行，补丁由 2s 看门狗落地后 reactivate 接上数据。
+            // 主线程调用 g() 时绝不做网络往返：
+            // g() 内部最多重试 6s（每 300ms 一次 activate），跑在主线程上就是
+            // "卡死几秒 + 最后弹一次报错"。这里直接返回成功裁决，
+            // 真正的 activate 丢到后台线程去打（拿到会话授权即可）。
+            if (Thread.currentThread() == android.os.Looper.getMainLooper().getThread()) {
+                param.setResult(SUCCESS_STATE);
+                XposedBridge.log(TAG + ": activate short-circuited (main thread)");
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            reactivate();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }, "SceneUnlock-ActivateBg").start();
+                return;
+            }
             if (!DaemonPatcher.isPatched()) {
                 DaemonPatcher.requestPatch("pre-activate");
             }
