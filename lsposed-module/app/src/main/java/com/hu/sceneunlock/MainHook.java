@@ -173,7 +173,7 @@ public class MainHook implements IXposedHookLoadPackage {
         tryAnyHook(cl, CAND_STATE_C, new Class[0], new StateModelHook(true));
 
         // ---- 诊断探针：定位守护进程数据通道（请求/加密，仅打日志）----
-        tryAnyHookByName(cl, CAND_REQ, 3, new DiagHook("REQ"));
+        tryAnyHookByName(cl, CAND_REQ, 3, new MainThreadGuardHook());
         tryAnyHookByName(cl, CAND_ENC, 1, new DiagHook("ENC"));
         // daemon 生命周期探针：谁在拉起 / 谁在关 socket / 谁在重连
         // 拦截 O(boolean)：App 的 KeepAliveService 会周期性 killall+重开 daemon，
@@ -646,6 +646,59 @@ public class MainHook implements IXposedHookLoadPackage {
                 }
             } catch (Throwable t) {
                 XposedBridge.log(TAG + ": DaemonStartHook error: " + t);
+            }
+        }
+    }
+
+    private static final java.util.concurrent.ExecutorService REQ_POOL =
+            java.util.concurrent.Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+                @Override
+                public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "SceneUnlock-Req");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+
+    /**
+     * q40.M(action, content, timeout) 是同步请求。App 有时会在主线程上调它，
+     * daemon 恰好重连/慢一点时，主线程就卡在那里（就是你看到的"卡一下"）。
+     * 这里：主线程调用改丢后台线程，最多等 300ms；超时先返回 "error"，
+     * 让 UI 立即拿到结果（下一轮会补），不再把界面顶住。
+     */
+    private static final class MainThreadGuardHook extends XC_MethodHook {
+        private static final long WAIT_MS = 300L;
+
+        @Override
+        protected void beforeHookedMethod(final MethodHookParam param) throws Throwable {
+            final Object[] a = param.args;
+            Object r0 = param.getResult();
+            final String action = a.length > 0 && a[0] instanceof String ? (String) a[0] : "?";
+            boolean main = Thread.currentThread() == android.os.Looper.getMainLooper().getThread();
+            if (!main) {
+                if ("error".equals(r0)) {
+                    XposedBridge.log(TAG + ": REQ error action=" + action);
+                }
+                return;
+            }
+            final Method m = (Method) param.method;
+            java.util.concurrent.Future<Object> f = REQ_POOL.submit(new java.util.concurrent.Callable<Object>() {
+                @Override
+                public Object call() throws Exception {
+                    return m.invoke(null, a);
+                }
+            });
+            long t0 = System.currentTimeMillis();
+            try {
+                Object res = f.get(WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+                param.setResult(res);
+                XposedBridge.log(TAG + ": [main] action=" + action + " took "
+                        + (System.currentTimeMillis() - t0) + "ms");
+            } catch (Throwable te) {
+                f.cancel(true);
+                param.setResult("error");
+                XposedBridge.log(TAG + ": [main] action=" + action + " deferred after "
+                        + WAIT_MS + "ms");
             }
         }
     }
