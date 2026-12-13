@@ -22,6 +22,9 @@ OFF_S1=0
 OFF_S2=0
 OFF_TIMER=0
 OFF_EXIT=0
+OFF_SIG1=0
+OFF_SIG2=0
+OFF_SIG3=0
 DAEMON_NAME=scene-daemon
 
 if [ -f "$CONF" ]; then
@@ -125,6 +128,15 @@ fi
 dd if="$DIR/.s1.bin" of="$M" bs=1 seek=$((OFF_S1)) conv=notrunc 2>/dev/null
 dd if="$DIR/.s2.bin" of="$M" bs=1 seek=$((OFF_S2)) conv=notrunc 2>/dev/null
 dd if="$DIR/.sc.bin" of="$M" bs=1 seek=$((OFF_SC)) conv=notrunc 2>/dev/null
+for pair in "SIG1:$OFF_SIG1" "SIG2:$OFF_SIG2" "SIG3:$OFF_SIG3"; do
+    nm=${pair%%:*}; off=${pair##*:}
+    if [ -n "$off" ] && [ "$off" != "0" ]; then
+        dd if="$IMG" of="$DIR/.sg.bin" bs=1 skip=$((off)) count=4 2>/dev/null
+        dd if="$DIR/.sg.bin" of="$M" bs=1 seek=$((off)) conv=notrunc 2>/dev/null
+        rm -f "$DIR/.sg.bin"
+        echo "[*] $nm -> ENOSYS: $(hex_at $((off)) 4)"
+    fi
+done
 if [ "$OFF_EXIT" != "0" ] && [ -n "$OFF_EXIT" ]; then
     dd if="$IMG" of="$DIR/.ex.bin" bs=1 skip=$((OFF_EXIT)) count=4 2>/dev/null
     dd if="$DIR/.ex.bin" of="$M" bs=1 seek=$((OFF_EXIT)) conv=notrunc 2>/dev/null

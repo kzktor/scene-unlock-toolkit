@@ -290,6 +290,16 @@ def locate_sites(dump, verbose=True):
         if (w & 0xFFE0001F) == 0xD2800008 and ((w >> 5) & 0xFFFF) == 94:
             exit_site = {'off': off, 'vaddr': base + off}
             break
+    # 1.7) tgkill(x8=131)：abort() 走这条路，一并记录
+    sig_sites = []
+    for off in range(0, len(buf) - 4, 4):
+        w = struct.unpack_from('<I', buf, off)[0]
+        if (w & 0xFFE0001F) == 0xD2800008 and ((w >> 5) & 0xFFFF) in (129, 130, 131):
+            sig_sites.append({'off': off, 'vaddr': base + off})
+    if verbose and sig_sites:
+        print('[*] tgkill 系统调用点 %d 处: %s'
+              % (len(sig_sites), [fmt(x['vaddr']) for x in sig_sites]))
+
     if verbose and exit_site:
         print('[*] exit_group 系统调用点 @ %s' % fmt(exit_site['vaddr']))
 
@@ -406,7 +416,7 @@ def locate_sites(dump, verbose=True):
 
     return {"text": text, "base": base, "buf": buf, "full": full, "bias": file_bias,
             "strings": strmap, "refs": refs,
-            "cand1": cand1, "cand2": cand2, "timer": timer, "exit_site": exit_site}
+            "cand1": cand1, "cand2": cand2, "timer": timer, "exit_site": exit_site, "sig_sites": sig_sites}
 
 
 # ---------------------------------------------------------------- 补丁
@@ -512,6 +522,16 @@ def apply_patch(loc, out_path, pick1=0, pick2=0, sc_off=None):
         w = (w & ~(0xFFFF << 5)) | (0xFFFF << 5)
         buf[exit_off:exit_off + 4] = struct.pack('<I', w)
 
+    sig_offs = []
+    if os.environ.get('SCENE_PATCH_SIG', '1') == '1':
+        for ss in loc.get('sig_sites') or []:
+            o = ss['off'] + bias
+            w = struct.unpack_from('<I', buf, o)[0]
+            if ((w >> 5) & 0xFFFF) in (129, 130, 131):
+                w = (w & ~(0xFFFF << 5)) | (0xFFFF << 5)
+                buf[o:o + 4] = struct.pack('<I', w)
+                sig_offs.append(o)
+
     open(out_path, "wb").write(buf)
     info = {
         "imgsz": len(buf),
@@ -520,6 +540,7 @@ def apply_patch(loc, out_path, pick1=0, pick2=0, sc_off=None):
         "off_s2": s2_off,
         "off_timer": timer_off,
         "off_exit": exit_off,
+        "off_sig": sig_offs,
         "vaddr_s1": s1["vaddr"] + 4,
         "vaddr_s2": s2["vaddr"],
         "base": base,

@@ -191,11 +191,13 @@ public class MainHook implements IXposedHookLoadPackage {
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
         // tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));   // 诊断用，已关
         // tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));  // 诊断用，已关
+        tryHookKillallExec(cl);
         tryHookKillallFilter(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
         // tryHookUiBroad(cl);   // 诊断用，已关：a.lz1 有 27 个方法，部分每帧调用
         // startOverlayRescue(cl);   // 会重复创建悬浮窗，已撤
+        // forceMiniOverlayOff(cl);   // 用户要求不改：不做任何偏好写入
         tryHookNoBlankText(cl);
         // tryHookMonitorMini(cl);   // 强制四个偏好为 true 会让熄屏/亮屏后创建全部悬浮窗，已撤
         tryHookLz1Text(cl);
@@ -600,6 +602,34 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    /** e3 状态机在 root 模式分支里执行 q40.m("killall scene-daemon")，把 daemon 杀掉重启 */
+    private static void tryHookKillallExec(ClassLoader cl) {
+        try {
+            Class<?> q = XposedHelpers.findClass("a.q40", cl);
+            int n = 0;
+            for (Method m : q.getDeclaredMethods()) {
+                if (!"m".equals(m.getName()) || m.getParameterTypes().length != 1
+                        || m.getParameterTypes()[0] != String.class) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        Object a = param.args[0];
+                        if (a instanceof String && isDaemonKill((String) a)) {
+                            param.setResult(null);
+                            XposedBridge.log(TAG + ": blocked q40.m killall scene-daemon");
+                        }
+                    }
+                });
+                n++;
+            }
+            XposedBridge.log(TAG + ": q40.m killall hook x" + n);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": q40.m hook failed: " + t);
+        }
+    }
+
     private static final class KillallFilterStream extends java.io.OutputStream {
         private final java.io.OutputStream out;
 
@@ -616,10 +646,18 @@ public class MainHook implements IXposedHookLoadPackage {
         public void write(byte[] b, int off, int len) throws java.io.IOException {
             if (len > 0 && len <= 4096) {
                 String s = new String(b, off, len, java.nio.charset.StandardCharsets.UTF_8);
+                boolean changed = false;
                 if (s.contains("killall scene-daemon")) {
                     s = s.replace("killall scene-daemon", "echo skip-daemon-kill");
+                    changed = true;
+                }
+                // up.sh 每次都被 App 重写回带 killall -9 的版本（第 18/20/70 行），
+                // 所以在它被执行前把路径换成我们那份去掉 killall 的副本
+
+                if (changed) {
                     byte[] nb = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                    XposedBridge.log(TAG + ": blocked -> " + s.trim().replace('\n', ' '));
+                    String t = s.trim().replace('\n', ' ');
+                    XposedBridge.log(TAG + ": stream -> " + t.substring(0, Math.min(t.length(), 130)));
                     out.write(nb, 0, nb.length);
                     return;
                 }
@@ -779,6 +817,17 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    /** 是否是"杀掉 scene-daemon"的命令（兼容 killall -9 / pkill -f 等写法） */
+    static boolean isDaemonKill(String cmd) {
+        if (cmd == null) {
+            return false;
+        }
+        String c = cmd.toLowerCase();
+        boolean killer = c.contains("killall") || c.contains("pkill") || c.contains("kill -");
+        return killer && c.contains("scene-daemon");
+    }
+
+    private static final String NO_KILL_UP = "/data/local/tmp/scene_patch/up_nokill.sh";
     private static volatile boolean sInCloseSocket = false;
 
     /** 强制关闭 daemon socket（重新连接用）；跳过 SocketKeepHook 的"保留"逻辑 */
@@ -884,6 +933,34 @@ public class MainHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    /**
+     * 把 monitor_mini 写回 false。
+     * App 的迷你悬浮窗（nj0）在显示时会写 monitor_mini=true 持久化，
+     * 之后即使没主动开也会一直在，表现为"悬浮窗只剩 CPU/GPU 两个值"。
+     * 这里只关迷你窗，不动完整窗和其它窗口。
+     */
+    private static void forceMiniOverlayOff(final ClassLoader cl) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Thread.sleep(1500L);
+                    Class<?> ui = XposedHelpers.findClass("a.lz1", cl);
+                    for (Method m : ui.getDeclaredMethods()) {
+                        Class<?>[] ps = m.getParameterTypes();
+                        if (ps.length == 2 && ps[0] == String.class && ps[1] == boolean.class) {
+                            m.setAccessible(true);
+                            m.invoke(null, "monitor_mini", Boolean.FALSE);
+                        }
+                    }
+                    XposedBridge.log(TAG + ": monitor_mini reset to false");
+                } catch (Throwable t) {
+                    XposedBridge.log(TAG + ": monitor_mini reset failed: " + t);
+                }
+            }
+        }, "SceneUnlock-MiniOff").start();
     }
 
     /**
