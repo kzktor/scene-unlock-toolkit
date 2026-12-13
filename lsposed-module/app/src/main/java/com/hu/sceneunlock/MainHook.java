@@ -194,6 +194,7 @@ public class MainHook implements IXposedHookLoadPackage {
         tryHookKillallFilter(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
+        startUiWatchdog();
         tryHookServerDispatch(cl);
         tryHookPopupFilter(cl);
 
@@ -643,6 +644,59 @@ public class MainHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {
             }
             XposedBridge.log(TAG + ": socket closed (idle/exception path)");
+        }
+    }
+
+    private static volatile boolean sWatchdogStarted = false;
+
+    /**
+     * UI 卡顿看门狗：每 500ms 往主线程丢一个心跳，若 2s 内没被处理，
+     * 就从看门狗线程抓主线程当前调用栈打进日志——下次"卡住"能直接看到卡在哪。
+     */
+    private static void startUiWatchdog() {
+        if (sWatchdogStarted) {
+            return;
+        }
+        sWatchdogStarted = true;
+        try {
+            final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final long[] pong = { System.currentTimeMillis() };
+                    long lastDump = 0;
+                    while (true) {
+                        h.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                pong[0] = System.currentTimeMillis();
+                            }
+                        });
+                        try {
+                            Thread.sleep(500L);
+                        } catch (InterruptedException e) {
+                            return;
+                        }
+                        long gap = System.currentTimeMillis() - pong[0];
+                        if (gap > 2000L && System.currentTimeMillis() - lastDump > 15000L) {
+                            lastDump = System.currentTimeMillis();
+                            StackTraceElement[] st =
+                                    android.os.Looper.getMainLooper().getThread().getStackTrace();
+                            StringBuilder sb = new StringBuilder();
+                            sb.append("UI STALL ").append(gap).append("ms, main stack:");
+                            for (int i = 0; i < st.length && i < 18; i++) {
+                                sb.append("\n    at ").append(st[i]);
+                            }
+                            XposedBridge.log(TAG + ": " + sb);
+                        }
+                    }
+                }
+            }, "SceneUnlock-UiWatchdog");
+            t.setDaemon(true);
+            t.start();
+            XposedBridge.log(TAG + ": UI watchdog started");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": UI watchdog failed: " + t);
         }
     }
 
