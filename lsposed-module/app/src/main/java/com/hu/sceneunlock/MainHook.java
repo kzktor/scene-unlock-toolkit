@@ -735,9 +735,15 @@ public class MainHook implements IXposedHookLoadPackage {
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
+                        // daemon 活着就直接判成功：整个函数体（killall + sh up.sh）都不执行，
+                        // 也就不存在"启动握手失败"的副作用
+                        if (pidsAlive()) {
+                            param.setResult(Boolean.TRUE);
+                            XposedBridge.log(TAG + ": O() short-circuited (daemon alive)");
+                            return;
+                        }
                         if (Boolean.TRUE.equals(param.args[0])) {
                             param.args[0] = Boolean.FALSE;
-                            XposedBridge.log(TAG + ": O(true) -> false (skip killall path)");
                         }
                     }
                 });
