@@ -125,10 +125,8 @@ public final class DaemonPatcher {
                         if (cachedPid0 == null) {
                             // daemon 不在了（被 kill / 启动失败）：自己直接起二进制。
                             // 不走 up.sh —— 里面有 am start，会把界面重新拉起、看着像闪一下。
-                            if (++sMissRounds >= 1) {
-                                sMissRounds = 0;
-                                startDaemonDirect();
-                            }
+                            // 测试：不再由模块主动起 daemon（怀疑它会起出第二个实例顶掉老实例）
+                            sMissRounds = 0;
                             continue;
                         }
                         sMissRounds = 0;

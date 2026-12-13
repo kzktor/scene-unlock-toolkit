@@ -192,6 +192,8 @@ public class MainHook implements IXposedHookLoadPackage {
         // tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));   // 诊断用，已关
         // tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));  // 诊断用，已关
         // startKeepStateConnected(cl);   // 实测无效，已停用
+        // tryHookExecArgs(cl);   // 方案A：会破坏 App 的启动握手，已停用
+        tryHookForceNonAdbStart(cl);
         // tryHookPingAlwaysOk(cl);       // 实测无效，已停用
         tryHookKillallExec(cl);
         tryHookKillallFilter(cl);
@@ -642,6 +644,112 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     /**
+     * 在命令参数层把 up.sh 换成我们的副本（保留 PID 握手、去掉 killall -9）。
+     * 覆盖 Runtime.exec 各重载与 ProcessBuilder.start。
+     */
+    private static void tryHookExecArgs(ClassLoader cl) {
+        try {
+            Class<?> rt = XposedHelpers.findClass("java.lang.Runtime", cl);
+            for (final Method m : rt.getDeclaredMethods()) {
+                if (!"exec".equals(m.getName())) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        rewriteArgs(param.args);
+                    }
+                });
+            }
+            Class<?> pb = XposedHelpers.findClass("java.lang.ProcessBuilder", cl);
+            for (final Method m : pb.getDeclaredMethods()) {
+                if (!"start".equals(m.getName()) || m.getParameterTypes().length != 0) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            Object self = param.thisObject;
+                            Object cmdObj = XposedHelpers.callMethod(self, "command");
+                            if (cmdObj instanceof java.util.List) {
+                                @SuppressWarnings("unchecked")
+                                java.util.List<Object> list = (java.util.List<Object>) cmdObj;
+                                for (int i = 0; i < list.size(); i++) {
+                                    Object v = list.get(i);
+                                    if (v instanceof String && ((String) v).contains("/files/up.sh")) {
+                                        list.set(i, NO_KILL_UP);
+                                        XposedBridge.log(TAG + ": exec arg up.sh -> nokill");
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            }
+            XposedBridge.log(TAG + ": exec-args hook installed");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": exec-args hook failed: " + t);
+        }
+    }
+
+    private static void rewriteArgs(Object[] args) {
+        try {
+            for (int i = 0; i < args.length; i++) {
+                Object v = args[i];
+                if (v instanceof String && ((String) v).contains("/files/up.sh")) {
+                    args[i] = ((String) v).replace("/data/data/com.omarea.vtools/files/up.sh", NO_KILL_UP)
+                            .replace("/data/user/0/com.omarea.vtools/files/up.sh", NO_KILL_UP);
+                    XposedBridge.log(TAG + ": exec arg rewritten");
+                } else if (v instanceof String[]) {
+                    String[] arr = (String[]) v;
+                    for (int j = 0; j < arr.length; j++) {
+                        if (arr[j] != null && arr[j].contains("/files/up.sh")) {
+                            arr[j] = arr[j].replace("/data/data/com.omarea.vtools/files/up.sh", NO_KILL_UP)
+                                    .replace("/data/user/0/com.omarea.vtools/files/up.sh", NO_KILL_UP);
+                            XposedBridge.log(TAG + ": exec argv rewritten");
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * q40.O(boolean) 的 true 分支才是"写 killall scene-daemon + sh up.sh"那条路
+     * （R() 里 O(str2.equals("adb"))，su 形态被判成 adb 时触发）。
+     * 我们的 q40.u() hook 强制 root，但 S() 偶尔仍返回 "adb" → 每 ~2 分钟杀一次 daemon。
+     * 这里把参数强制成 false：走 U(32) + 状态判断的非 adb 分支，不碰 killall。
+     */
+    private static void tryHookForceNonAdbStart(ClassLoader cl) {
+        try {
+            Class<?> q = XposedHelpers.findClass("a.q40", cl);
+            int n = 0;
+            for (Method m : q.getDeclaredMethods()) {
+                if (!"O".equals(m.getName()) || m.getParameterTypes().length != 1
+                        || m.getParameterTypes()[0] != boolean.class) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(param.args[0])) {
+                            param.args[0] = Boolean.FALSE;
+                            XposedBridge.log(TAG + ": O(true) -> false (skip killall path)");
+                        }
+                    }
+                });
+                n++;
+            }
+            XposedBridge.log(TAG + ": q40.O non-adb hook x" + n);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": q40.O hook failed: " + t);
+        }
+    }
+
+    /**
      * 把 q40.A（1=空闲 2=启动中 3=已连接 4=?）维持在 3。
      * O() / R() 里只有 A==1 才会去 killall + up.sh；保持 3 就等于"daemon 一直是好的"，
      * App 不会再去重启它（正版正是这个状态，所以不会出现每 2 分钟的换代）。
@@ -766,6 +874,7 @@ public class MainHook implements IXposedHookLoadPackage {
                     XposedBridge.log(TAG + ": " + sb);
                 }
                 boolean changed = false;
+
                 if (s.contains("killall scene-daemon")) {
                     s = s.replace("killall scene-daemon", "echo skip-daemon-kill");
                     changed = true;
