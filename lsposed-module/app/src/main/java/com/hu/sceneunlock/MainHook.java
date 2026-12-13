@@ -194,6 +194,7 @@ public class MainHook implements IXposedHookLoadPackage {
         tryHookKillallFilter(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
+        tryHookToast(cl);
         startUiWatchdog();
         tryHookServerDispatch(cl);
         tryHookPopupFilter(cl);
@@ -644,6 +645,54 @@ public class MainHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {
             }
             XposedBridge.log(TAG + ": socket closed (idle/exception path)");
+        }
+    }
+
+    private static final java.util.Map<Integer, String> TOAST_TEXT =
+            java.util.Collections.synchronizedMap(
+                    new java.util.WeakHashMap<Integer, String>());
+
+    /**
+     * 直接盯 Toast：记录文案并在命中黑名单时拦掉。
+     * 这样无论哪条代码路径弹的提示都能被看到（日志里带原文），也能吞掉。
+     */
+    private static void tryHookToast(ClassLoader cl) {
+        try {
+            Class<?> toast = XposedHelpers.findClass("android.widget.Toast", cl);
+            for (Method m : toast.getDeclaredMethods()) {
+                if ("setText".equals(m.getName()) && m.getParameterTypes().length == 1
+                        && m.getParameterTypes()[0] == CharSequence.class) {
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            Object t = param.args != null && param.args.length > 0
+                                    ? param.args[0] : null;
+                            if (t instanceof CharSequence) {
+                                TOAST_TEXT.put(System.identityHashCode(param.thisObject),
+                                        t.toString());
+                            }
+                        }
+                    });
+                } else if ("show".equals(m.getName()) && m.getParameterTypes().length == 0) {
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            String txt = TOAST_TEXT.get(System.identityHashCode(param.thisObject));
+                            if (txt == null) {
+                                return;
+                            }
+                            XposedBridge.log(TAG + ": toast: " + txt.replace('\n', ' '));
+                            if (popupBlocked(txt)) {
+                                param.setResult(null);
+                                XposedBridge.log(TAG + ": toast suppressed");
+                            }
+                        }
+                    });
+                }
+            }
+            XposedBridge.log(TAG + ": toast hooks installed");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": toast hook FAILED: " + t);
         }
     }
 
