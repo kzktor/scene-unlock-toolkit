@@ -159,5 +159,19 @@ else
     exit 5
 fi
 
+# 4) 反自尽守卫：拦住 daemon 的 exit/exit_group（自校验失败会走这条路）
+NE=$DIR/notexit
+[ -f "$NE" ] && chmod 700 "$NE" 2>/dev/null
+if [ -x "$NE" ]; then
+    pkill -f "$NE" 2>/dev/null
+    nohup "$NE" $PID >/dev/null 2>&1 &
+    sleep 0.3
+    if pgrep -f "$NE" >/dev/null 2>&1; then
+        echo "[+] notexit guard attached (pid=$PID)"
+    else
+        echo "[!] notexit guard failed to attach"
+    fi
+fi
+
 ss -tlnp 2>/dev/null | grep -q 14754 && echo "[+] TCP 14754 listening" || echo "[!] 14754 not listening (idle daemon is fine)"
 exit 0

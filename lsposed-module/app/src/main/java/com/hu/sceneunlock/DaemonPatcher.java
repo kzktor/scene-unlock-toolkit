@@ -40,7 +40,7 @@ public final class DaemonPatcher {
 
     private static final String TAG = "SceneUnlock";
     private static final String ASSET_DIR = "assets/scene_patch/";
-    private static final String[] ASSETS = {"repatch.sh", "mempoke2", "memfd_patched.bin", "patch.conf"};
+    private static final String[] ASSETS = {"repatch.sh", "mempoke2", "memfd_patched.bin", "patch.conf", "notexit"};
     private static final String PATCH_DIR = "/data/local/tmp/scene_patch";
     private static final long COOLDOWN_MS = 2_000L;
 
@@ -360,7 +360,7 @@ public final class DaemonPatcher {
         }
         String cmd = "mkdir -p " + PATCH_DIR
                 + " && cp -f " + cache.getAbsolutePath() + "/* " + PATCH_DIR + "/"
-                + " && chmod 700 " + PATCH_DIR + "/mempoke2"
+                + " && chmod 700 " + PATCH_DIR + "/mempoke2 " + PATCH_DIR + "/notexit"
                 + " && sh " + PATCH_DIR + "/repatch.sh 2>&1";
         String pidOut = execSu("pgrep -o scene-daemon", 5);
         String out = execSu(cmd, 60);

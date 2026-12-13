@@ -181,6 +181,7 @@ public class MainHook implements IXposedHookLoadPackage {
         // 真没 daemon 时放行让它自己拉起来。
         tryAnyHookByName(cl, CAND_SOCK, 0, new DiagHook("SOCK"));
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
+        tryHookKillallFilter(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
         tryHookServerDispatch(cl);
@@ -548,6 +549,75 @@ public class MainHook implements IXposedHookLoadPackage {
      * 而 daemon 的授权是会话级的——一重启会话就失效，界面停在 Unknown error、数据不刷新。
      * 只要当前 daemon 活着且已打补丁，就直接返回 true 跳过整套动作。
      */
+    /**
+     * App 杀 daemon 的方式是「起一个 su shell，再往它的 stdin 写 killall scene-daemon」，
+     * 不走 Runtime.exec 参数，所以只能在流上截。
+     * 这里 hook java.lang.UNIXProcess#getOutputStream，把写进子进程 stdin 的字节过一遍：
+     * 出现 killall scene-daemon 就替换成 echo（保留行数，避免把后续脚本的时序打乱）。
+     */
+    private static void tryHookKillallFilter(ClassLoader cl) {
+        try {
+            Class<?> pc = XposedHelpers.findClass("java.lang.UNIXProcess", cl);
+            int hit = 0;
+            for (Method m : pc.getDeclaredMethods()) {
+                if (!"getOutputStream".equals(m.getName()) || m.getParameterTypes().length != 0) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Object r = param.getResult();
+                        if (r instanceof java.io.OutputStream) {
+                            param.setResult(new KillallFilterStream((java.io.OutputStream) r));
+                        }
+                    }
+                });
+                hit++;
+            }
+            XposedBridge.log(TAG + ": killall filter hooked x" + hit);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": killall filter FAILED: " + t);
+        }
+    }
+
+    private static final class KillallFilterStream extends java.io.OutputStream {
+        private final java.io.OutputStream out;
+
+        KillallFilterStream(java.io.OutputStream o) {
+            this.out = o;
+        }
+
+        @Override
+        public void write(int b) throws java.io.IOException {
+            out.write(b);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws java.io.IOException {
+            if (len > 0 && len <= 4096) {
+                String s = new String(b, off, len, java.nio.charset.StandardCharsets.UTF_8);
+                if (s.contains("killall scene-daemon")) {
+                    s = s.replace("killall scene-daemon", "echo skip-daemon-kill");
+                    byte[] nb = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    XposedBridge.log(TAG + ": blocked -> " + s.trim().replace('\n', ' '));
+                    out.write(nb, 0, nb.length);
+                    return;
+                }
+            }
+            out.write(b, off, len);
+        }
+
+        @Override
+        public void flush() throws java.io.IOException {
+            out.flush();
+        }
+
+        @Override
+        public void close() throws java.io.IOException {
+            out.close();
+        }
+    }
+
     private static final class DaemonStartHook extends XC_MethodHook {
         @Override
         protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
