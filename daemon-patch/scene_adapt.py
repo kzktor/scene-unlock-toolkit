@@ -283,6 +283,16 @@ def locate_sites(dump, verbose=True):
     if verbose and timer:
         print('[*] 空闲回收定时器(120s) @ %s' % fmt(timer['vaddr']))
 
+    # 1.6) exit_group 系统调用号：movz x8, #94 —— 改成非法号即可让 os.Exit 变 ENOSYS
+    exit_site = None
+    for off in range(0, len(buf) - 4, 4):
+        w = struct.unpack_from('<I', buf, off)[0]
+        if (w & 0xFFE0001F) == 0xD2800008 and ((w >> 5) & 0xFFFF) == 94:
+            exit_site = {'off': off, 'vaddr': base + off}
+            break
+    if verbose and exit_site:
+        print('[*] exit_group 系统调用点 @ %s' % fmt(exit_site['vaddr']))
+
     # 2) SITE1 候选：bl ; cmp x0,#0 ; b.le
     cand1 = []
     pat = CMP_X0_0_B
@@ -396,7 +406,7 @@ def locate_sites(dump, verbose=True):
 
     return {"text": text, "base": base, "buf": buf, "full": full, "bias": file_bias,
             "strings": strmap, "refs": refs,
-            "cand1": cand1, "cand2": cand2, "timer": timer}
+            "cand1": cand1, "cand2": cand2, "timer": timer, "exit_site": exit_site}
 
 
 # ---------------------------------------------------------------- 补丁
@@ -492,6 +502,16 @@ def apply_patch(loc, out_path, pick1=0, pick2=0, sc_off=None):
     assert delta % 4 == 0
     buf[s2_off:s2_off + 4] = struct.pack("<I", B_UNCOND | ((delta // 4) & 0x3FFFFFF))
 
+    # exit_group 系统调用号 94 -> 0xFFFF（ENOSYS），os.Exit 不再真正退出
+    exit_off = None
+    es = loc.get('exit_site')
+    if es and os.environ.get('SCENE_PATCH_EXIT', '1') == '1':
+        exit_off = es['off'] + bias
+        w = struct.unpack_from('<I', buf, exit_off)[0]
+        assert ((w >> 5) & 0xFFFF) == 94
+        w = (w & ~(0xFFFF << 5)) | (0xFFFF << 5)
+        buf[exit_off:exit_off + 4] = struct.pack('<I', w)
+
     open(out_path, "wb").write(buf)
     info = {
         "imgsz": len(buf),
@@ -499,6 +519,7 @@ def apply_patch(loc, out_path, pick1=0, pick2=0, sc_off=None):
         "off_s1": s1_off,
         "off_s2": s2_off,
         "off_timer": timer_off,
+        "off_exit": exit_off,
         "vaddr_s1": s1["vaddr"] + 4,
         "vaddr_s2": s2["vaddr"],
         "base": base,

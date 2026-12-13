@@ -21,6 +21,7 @@ OFF_SC=0
 OFF_S1=0
 OFF_S2=0
 OFF_TIMER=0
+OFF_EXIT=0
 DAEMON_NAME=scene-daemon
 
 if [ -f "$CONF" ]; then
@@ -124,6 +125,12 @@ fi
 dd if="$DIR/.s1.bin" of="$M" bs=1 seek=$((OFF_S1)) conv=notrunc 2>/dev/null
 dd if="$DIR/.s2.bin" of="$M" bs=1 seek=$((OFF_S2)) conv=notrunc 2>/dev/null
 dd if="$DIR/.sc.bin" of="$M" bs=1 seek=$((OFF_SC)) conv=notrunc 2>/dev/null
+if [ "$OFF_EXIT" != "0" ] && [ -n "$OFF_EXIT" ]; then
+    dd if="$IMG" of="$DIR/.ex.bin" bs=1 skip=$((OFF_EXIT)) count=4 2>/dev/null
+    dd if="$DIR/.ex.bin" of="$M" bs=1 seek=$((OFF_EXIT)) conv=notrunc 2>/dev/null
+    rm -f "$DIR/.ex.bin"
+    echo "[*] exit_group -> ENOSYS: $(hex_at $((OFF_EXIT)) 4)"
+fi
 if [ "$OFF_TIMER" != "0" ] && [ -n "$OFF_TIMER" ]; then
     dd if="$IMG" of="$DIR/.tm.bin" bs=1 skip=$((OFF_TIMER)) count=12 2>/dev/null
     dd if="$DIR/.tm.bin" of="$M" bs=1 seek=$((OFF_TIMER)) conv=notrunc 2>/dev/null
@@ -142,7 +149,8 @@ A2=$(awk -v s=$((0x$B)) 'BEGIN{printf "%x", s+'$OFF_S2'}')
 
 OK=0
 for TID in $(ls /proc/$PID/task/); do
-    if $POKE $TID $SC $TM $A1 $A2 $SC >/dev/null 2>&1; then
+    if EX=$(awk -v s=$((0x$B)) -v o=$OFF_EXIT 'BEGIN{ if (o!="") printf "%x", s+o; else printf "%x", s+'$OFF_SC'}')
+    $POKE $TID $SC $EX $A1 $A2 $TM >/dev/null 2>&1; then
         OK=1
         echo "[+] thread $TID injected ok"
         break
@@ -160,8 +168,9 @@ else
 fi
 
 # 4) 反自尽守卫：拦住 daemon 的 exit/exit_group（自校验失败会走这条路）
-NE=$DIR/notexit
-[ -f "$NE" ] && chmod 700 "$NE" 2>/dev/null
+# 守卫已由"改 exit_group 系统调用号"取代，这里只清理旧进程
+pkill -f notexit 2>/dev/null
+NE=/nonexistent
 if [ -x "$NE" ]; then
     pkill -f "$NE" 2>/dev/null
     nohup "$NE" $PID >/dev/null 2>&1 &
