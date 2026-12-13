@@ -181,6 +181,8 @@ public class MainHook implements IXposedHookLoadPackage {
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
         // tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));   // 诊断用，已关
         // tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));  // 诊断用，已关
+        probePowercfg();
+        tryHookProfileSource(cl);
         tryHookSchedulerAvailable(cl);
         tryHookForceNonAdbStart(cl);
 
@@ -1090,9 +1092,93 @@ public class MainHook implements IXposedHookLoadPackage {
      * 这里：主线程调用改丢后台线程，最多等 300ms；超时先返回 "error"，
      * 让 UI 立即拿到结果（下一轮会补），不再把界面顶住。
      */
+    private static volatile boolean sSourceRecomputed = false;
+
+    /** 清掉 uc1.b 缓存，让 ua1.v() 重新判断 /data/powercfg.sh */
+    public static void recomputeProfileSource() {
+        if (sFunnelCls == null) {
+            return;
+        }
+        try {
+            Class<?> uc1 = XposedHelpers.findClass("a.uc1", sFunnelCls.getClassLoader());
+            java.lang.reflect.Field bf = uc1.getDeclaredField("b");
+            bf.setAccessible(true);
+            bf.set(null, null);
+            Class<?> ua1 = XposedHelpers.findClass("a.ua1", sFunnelCls.getClassLoader());
+            Object v = ua1.getDeclaredMethod("v").invoke(null);
+            sSourceRecomputed = true;
+            XposedBridge.log(TAG + ": ua1.v() recomputed -> " + v);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": ua1.v recompute failed: " + t);
+        }
+    }
+
+    /** 由 root 直接检查 /data/powercfg.sh，避免依赖 daemon 的 stat（会失败并缓存 false） */
+    private static volatile Boolean sPowercfgExists = null;
+
+    static void probePowercfg() {
+        if (sPowercfgExists != null) {
+            return;
+        }
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{"su", "-c",
+                    "test -f /data/powercfg.sh && echo 1 || echo 0"});
+            java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream()));
+            String line = br.readLine();
+            br.close();
+            p.waitFor();
+            sPowercfgExists = Boolean.valueOf("1".equals(line != null ? line.trim() : ""));
+            XposedBridge.log(TAG + ": powercfg probe -> " + sPowercfgExists);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": powercfg probe failed: " + t);
+        }
+    }
+
+    /** 探针：记录调度页每次取到的"配置来源" */
+    private static void tryHookProfileSource(ClassLoader cl) {
+        try {
+            Class<?> ua1 = XposedHelpers.findClass("a.ua1", cl);
+            for (Method m : ua1.getDeclaredMethods()) {
+                if (!"l".equals(m.getName()) || m.getReturnType() != String.class
+                        || m.getParameterTypes().length != 0) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        XposedBridge.log(TAG + ": ua1.l probe -> " + param.getResult());
+                    }
+                });
+                XposedBridge.log(TAG + ": ua1.l probe armed");
+            }
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": ua1.l probe failed: " + t);
+        }
+    }
+
     /** f61.d() = 调度配置是否可用；为 false 时 App 启动会把 dynamic_control 清零 */
     private static void tryHookSchedulerAvailable(ClassLoader cl) {
         try {
+            // ua1.v() 决定"配置来源"是否为 SOURCE_OUTSIDE（外部脚本）；
+            // 它内部靠 daemon stat，启动早期会失败并缓存 false → 调度页显示"未知"。
+            // 这里用 root 探测的结果直接覆盖。
+            Class<?> ua1c = XposedHelpers.findClass("a.ua1", cl);
+            for (Method m : ua1c.getDeclaredMethods()) {
+                if (!"v".equals(m.getName()) || m.getReturnType() != boolean.class
+                        || m.getParameterTypes().length != 0) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(sPowercfgExists)) {
+                            param.setResult(Boolean.TRUE);
+                        }
+                    }
+                });
+                XposedBridge.log(TAG + ": ua1.v hook armed");
+            }
             Class<?> f61 = XposedHelpers.findClass("a.f61", cl);
             for (Method m : f61.getDeclaredMethods()) {
                 if (!"d".equals(m.getName()) || m.getReturnType() != boolean.class
@@ -1162,17 +1248,7 @@ public class MainHook implements IXposedHookLoadPackage {
             // 若首次判断发生在 daemon 未就绪时就会永久为 false →
             // 调度页显示"未知"、f61.d() 变 false、总开关被清。
             // daemon 就绪后清缓存重算一次。
-            try {
-                Class<?> uc1 = XposedHelpers.findClass("a.uc1", sFunnelCls.getClassLoader());
-                java.lang.reflect.Field bf = uc1.getDeclaredField("b");
-                bf.setAccessible(true);
-                bf.set(null, null);
-                Class<?> ua1 = XposedHelpers.findClass("a.ua1", sFunnelCls.getClassLoader());
-                Object v = ua1.getDeclaredMethod("v").invoke(null);
-                XposedBridge.log(TAG + ": ua1.v() recomputed -> " + v);
-            } catch (Throwable t4) {
-                XposedBridge.log(TAG + ": ua1.v recompute failed: " + t4);
-            }
+            recomputeProfileSource();
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": scheduler-refresh failed: " + t);
         }
@@ -1222,6 +1298,16 @@ public class MainHook implements IXposedHookLoadPackage {
                 if (r0 instanceof String && ((String) r0).length() > 0
                         && !"error".equals(r0)) {
                     sLastOk = System.currentTimeMillis();
+                    // daemon 一旦能应答，立刻纠正 ua1.v() 的缓存（否则界面先读到 UNKNOWN）
+                    if (!sSourceRecomputed) {
+                        sSourceRecomputed = true;
+                        new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                recomputeProfileSource();
+                            }
+                        }, "SceneUnlock-src").start();
+                    }
                 }
                 if ("error".equals(r0)) {
                     XposedBridge.log(TAG + ": REQ error action=" + action
