@@ -735,8 +735,14 @@ public class MainHook implements IXposedHookLoadPackage {
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        // daemon 活着就直接判成功：整个函数体（killall + sh up.sh）都不执行，
-                        // 也就不存在"启动握手失败"的副作用
+                        // 取证：记录每次进入 O() 的调用栈，定位是谁在周期性触发重启
+                        StackTraceElement[] st = new Throwable().getStackTrace();
+                        StringBuilder sb = new StringBuilder("O() called by:");
+                        for (int i = 1; i < st.length && i < 12; i++) {
+                            sb.append("\n    ").append(st[i]);
+                        }
+                        XposedBridge.log(TAG + ": " + sb);
+                        // daemon 活着就直接判成功：整个函数体（killall + sh up.sh）都不执行
                         if (pidsAlive()) {
                             param.setResult(Boolean.TRUE);
                             XposedBridge.log(TAG + ": O() short-circuited (daemon alive)");
@@ -1563,6 +1569,14 @@ public class MainHook implements IXposedHookLoadPackage {
             final long tStart = System.currentTimeMillis();
 
             final String action = a.length > 0 && a[0] instanceof String ? (String) a[0] : "?";
+            // q40.S() 会问 daemon "user-group"，回答 "adb" 时 App 才走 O(true)
+            // → killall -9 + sh up.sh（每 ~2 分钟一次的数据空窗）。
+            // 固定回答 "root"，让它走 O(false) 的早退分支，不碰启动流程。
+            if ("user-group".equals(action)) {
+                param.setResult("root");
+                XposedBridge.log(TAG + ": user-group -> root (skip restart path)");
+                return;
+            }
             boolean main = Thread.currentThread() == android.os.Looper.getMainLooper().getThread();
             if (!main) {
                 long dt0 = System.currentTimeMillis() - tStart;
@@ -1671,16 +1685,22 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
-    /** 轻量探活：daemon-version，不重建会话 */
+    /**
+     * 保活：发 App 自己判定用的那个 "ping"（q40.x → L("ping","",2000)）。
+     * w40.e() 里 ping 失败就会 q40.Q() → 重启链路；这里替它把 ping 打热，
+     * 让 daemon 的连接不会因为空闲而错过 App 的 ping。
+     */
     public static void pingDaemon() {
         try {
             if (sFunnelCls == null) {
                 return;
             }
-            Method o = sFunnelCls.getDeclaredMethod("o");
-            Object r = o.invoke(null);
+            // 直接走阻塞请求层，和 x() 最终落到的是同一个 M(action, content, timeout)
+            Method m = sFunnelCls.getDeclaredMethod("M", String.class, String.class, Long.class);
+            Object r = m.invoke(null, "ping", "", Long.valueOf(2000L));
             XposedBridge.log(TAG + ": ping -> " + r);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": ping failed: " + t);
         }
     }
 
