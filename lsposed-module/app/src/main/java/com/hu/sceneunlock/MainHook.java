@@ -196,6 +196,7 @@ public class MainHook implements IXposedHookLoadPackage {
         // ---- 服务器侧重验弹窗抑制 ----
         tryHookUiBroad(cl);
         tryHookToast(cl);
+        tryHookChannelClose(cl);
         ensurePatcherAttached();
         startUiWatchdog();
         tryHookServerDispatch(cl);
@@ -781,6 +782,36 @@ public class MainHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {
         } finally {
             sInCloseSocket = false;
+        }
+    }
+
+    /** 记录是谁关的 SocketChannel（栈里能直接看到调用方） */
+    private static void tryHookChannelClose(ClassLoader cl) {
+        for (String name : new String[]{"sun.nio.ch.SocketChannelImpl",
+                "java.nio.channels.spi.AbstractInterruptibleChannel"}) {
+            try {
+                Class<?> c = XposedHelpers.findClass(name, cl);
+                for (Method m : c.getDeclaredMethods()) {
+                    if (!"close".equals(m.getName()) || m.getParameterTypes().length != 0) {
+                        continue;
+                    }
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            StackTraceElement[] st = new Throwable().getStackTrace();
+                            StringBuilder sb = new StringBuilder("CHANNEL CLOSE by:");
+                            for (int i = 1; i < st.length && i < 9; i++) {
+                                sb.append("\n    ").append(st[i]);
+                            }
+                            XposedBridge.log(TAG + ": " + sb);
+                        }
+                    });
+                    XposedBridge.log(TAG + ": channel-close probe on " + name);
+                    break;
+                }
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + ": channel probe " + name + " failed: " + t);
+            }
         }
     }
 
