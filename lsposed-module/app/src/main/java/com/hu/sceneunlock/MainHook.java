@@ -181,6 +181,7 @@ public class MainHook implements IXposedHookLoadPackage {
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
         // tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));   // 诊断用，已关
         // tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));  // 诊断用，已关
+        tryHookSchedulerAvailable(cl);
         tryHookForceNonAdbStart(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
@@ -1089,6 +1090,31 @@ public class MainHook implements IXposedHookLoadPackage {
      * 这里：主线程调用改丢后台线程，最多等 300ms；超时先返回 "error"，
      * 让 UI 立即拿到结果（下一轮会补），不再把界面顶住。
      */
+    /** f61.d() = 调度配置是否可用；为 false 时 App 启动会把 dynamic_control 清零 */
+    private static void tryHookSchedulerAvailable(ClassLoader cl) {
+        try {
+            Class<?> f61 = XposedHelpers.findClass("a.f61", cl);
+            for (Method m : f61.getDeclaredMethods()) {
+                if (!"d".equals(m.getName()) || m.getReturnType() != boolean.class
+                        || m.getParameterTypes().length != 0) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!Boolean.TRUE.equals(param.getResult())) {
+                            param.setResult(Boolean.TRUE);
+                            XposedBridge.log(TAG + ": f61.d forced true");
+                        }
+                    }
+                });
+                XposedBridge.log(TAG + ": scheduler-available hook armed");
+            }
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": f61.d hook failed: " + t);
+        }
+    }
+
     /** 返回值被 App 忽略的请求：只要发出去即可，不能被我们中断 */
     static boolean isFireAndForget(String action) {
         if (action == null) {
@@ -1116,6 +1142,22 @@ public class MainHook implements IXposedHookLoadPackage {
             Method a = sFunnelCls.getDeclaredMethod("A", String.class);
             Object r = a.invoke(null, "custom-cache");
             XposedBridge.log(TAG + ": scheduler-refresh -> " + r);
+            try {
+                Method m = sFunnelCls.getDeclaredMethod("M", String.class, String.class, Long.class);
+                Object st = m.invoke(null, "scheduler-status", "", Long.valueOf(2000L));
+                String t2 = st == null ? "null" : st.toString();
+                XposedBridge.log(TAG + ": scheduler-status -> "
+                        + t2.substring(0, Math.min(t2.length(), 160)));
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> f61 = XposedHelpers.findClass("a.f61", sFunnelCls.getClassLoader());
+                Object um = XposedHelpers.getStaticObjectField(f61, "c");
+                XposedHelpers.callMethod(um, "X");
+                XposedBridge.log(TAG + ": scheduler status refreshed (f61.c.X)");
+            } catch (Throwable t3) {
+                XposedBridge.log(TAG + ": f61.c.X failed: " + t3);
+            }
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": scheduler-refresh failed: " + t);
         }
