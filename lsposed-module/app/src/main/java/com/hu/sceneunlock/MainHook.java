@@ -1158,6 +1158,21 @@ public class MainHook implements IXposedHookLoadPackage {
             } catch (Throwable t3) {
                 XposedBridge.log(TAG + ": f61.c.X failed: " + t3);
             }
+            // ua1.v() 把 "/data/powercfg.sh 是否存在" 的结果缓存进静态字段 uc1.b，
+            // 若首次判断发生在 daemon 未就绪时就会永久为 false →
+            // 调度页显示"未知"、f61.d() 变 false、总开关被清。
+            // daemon 就绪后清缓存重算一次。
+            try {
+                Class<?> uc1 = XposedHelpers.findClass("a.uc1", sFunnelCls.getClassLoader());
+                java.lang.reflect.Field bf = uc1.getDeclaredField("b");
+                bf.setAccessible(true);
+                bf.set(null, null);
+                Class<?> ua1 = XposedHelpers.findClass("a.ua1", sFunnelCls.getClassLoader());
+                Object v = ua1.getDeclaredMethod("v").invoke(null);
+                XposedBridge.log(TAG + ": ua1.v() recomputed -> " + v);
+            } catch (Throwable t4) {
+                XposedBridge.log(TAG + ": ua1.v recompute failed: " + t4);
+            }
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": scheduler-refresh failed: " + t);
         }
