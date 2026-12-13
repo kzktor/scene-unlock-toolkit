@@ -409,6 +409,7 @@ public final class DaemonPatcher {
             // 否则 daemon 侧仍是过期态，界面会弹 Unknown error、数据再也不刷新。
             MainHook.clearLicenseCache();
             MainHook.reactivate();
+            MainHook.refreshScheduler();   // 补丁就绪后重新应用一次调度
         } else if (out != null && out.contains("differs from patch baseline")) {
             log("daemon binary changed, repatch aborted (offsets need relocation)");
             sCooldownUntil = System.currentTimeMillis() + 60_000L;

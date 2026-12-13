@@ -988,6 +988,13 @@ public class MainHook implements IXposedHookLoadPackage {
                         }
                         XposedBridge.log(TAG + ": attach fallback -> DaemonPatcher.onAttach");
                         DaemonPatcher.onAttach(ctx);
+                        // 每次 App 进程启动后，让 daemon 重新应用一次调度
+                        h.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                refreshScheduler();
+                            }
+                        }, 3000L);
                     } catch (Throwable t) {
                         XposedBridge.log(TAG + ": attach fallback failed: " + t);
                     }
@@ -1082,6 +1089,38 @@ public class MainHook implements IXposedHookLoadPackage {
      * 这里：主线程调用改丢后台线程，最多等 300ms；超时先返回 "error"，
      * 让 UI 立即拿到结果（下一轮会补），不再把界面顶住。
      */
+    /** 返回值被 App 忽略的请求：只要发出去即可，不能被我们中断 */
+    static boolean isFireAndForget(String action) {
+        if (action == null) {
+            return false;
+        }
+        return action.startsWith("scheduler")
+                || action.startsWith("notify")
+                || action.startsWith("accessibility")
+                || action.equals("ksu-late-load")
+                || action.equals("adb-monitor-full")
+                || action.startsWith("temperature");
+    }
+
+    /**
+     * 让 daemon 重新应用一次当前调度配置（q40.A → "scheduler-refresh"）。
+     * 之前这件事是"daemon 每 2 分钟被杀重启"顺带完成的；
+     * 换代之灾修好后 daemon 不再重启，App 启动时就不会再刷新调度，
+     * 表现为"每次启动不自动启用调度"。
+     */
+    public static void refreshScheduler() {
+        try {
+            if (sFunnelCls == null) {
+                return;
+            }
+            Method a = sFunnelCls.getDeclaredMethod("A", String.class);
+            Object r = a.invoke(null, "custom-cache");
+            XposedBridge.log(TAG + ": scheduler-refresh -> " + r);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": scheduler-refresh failed: " + t);
+        }
+    }
+
     private static final class MainThreadGuardHook extends XC_MethodHook {
         private static final long WAIT_MS = 300L;
 
@@ -1164,7 +1203,12 @@ public class MainHook implements IXposedHookLoadPackage {
                     XposedBridge.log(TAG + ": [main] action=" + action + " took " + dt + "ms");
                 }
             } catch (Throwable te) {
-                f.cancel(true);
+                // 不取消：像 scheduler-func / scheduler-refresh / notify-* 这类请求，
+                // App 根本不看返回值，只要发出去就行；cancel 会把在途请求中断，
+                // 导致"界面正常但调度没生效"。让它在后台跑完。
+                if (!isFireAndForget(action)) {
+                    f.cancel(true);
+                }
                 // 超时：优先返回该 action 上一次的成功结果（界面不闪、不弹错），
                 // 没有缓存才退回 error 交给下一轮
                 String cached = LAST_OK.get(action);
