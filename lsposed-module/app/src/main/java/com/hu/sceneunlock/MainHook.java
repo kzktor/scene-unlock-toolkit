@@ -196,6 +196,7 @@ public class MainHook implements IXposedHookLoadPackage {
         // ---- 服务器侧重验弹窗抑制 ----
         tryHookUiBroad(cl);
         tryHookToast(cl);
+        ensurePatcherAttached();
         startUiWatchdog();
         tryHookServerDispatch(cl);
         tryHookPopupFilter(cl);
@@ -262,10 +263,10 @@ public class MainHook implements IXposedHookLoadPackage {
             } catch (Throwable t) {
                 XposedBridge.log(TAG + ": reactivate prefs read failed: " + t);
             }
-            try {
-                sFunnelCls.getDeclaredMethod("h").invoke(null);   // 关掉旧 socket
-            } catch (Throwable ignored) {
-            }
+            // 注意：这里绝对不能调 h() 关连接。
+            // h() 会让正在读的 ir1 线程抛 AsynchronousCloseException，
+            // App 收到 onDisconnect → tryReconnect → 数据断一拍（正是"卡一下"）。
+            // g() 自己会复用现有连接，不需要先关。
             Method g = sFunnelCls.getDeclaredMethod("g", String.class);
             Object r = g.invoke(null, code);
             XposedBridge.log(TAG + ": reactivate code="
@@ -289,7 +290,7 @@ public class MainHook implements IXposedHookLoadPackage {
             return;
         }
         long now = System.currentTimeMillis();
-        if (now - sLastNudge < 10_000L) {
+        if (now - sLastNudge < 60_000L) {
             return;
         }
         sLastNudge = now;
@@ -639,11 +640,23 @@ public class MainHook implements IXposedHookLoadPackage {
         @Override
         protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
             try {
-                // 连接改成"常驻"：除非我们主动 close（出错时），否则不关。
-                // App 原本每个请求批次都关一次再重连，重连窗口里的请求就会超时/卡顿。
+                // zc.e()（界面 10s 刷新）末尾会调 h() 关连接，
+                // 读线程随即 AsynchronousCloseException → onDisconnect → 重连，
+                // 界面数据每 10 秒断一拍。连接还活着且刚成功过就别关。
                 if (!sInCloseSocket) {
-                    param.setResult(null);
-                    return;
+                    try {
+                        // 用 q40.q() 取值（返回已连接的 channel 或 null），比直接读字段可靠
+                        Object ch = sFunnelCls.getDeclaredMethod("q").invoke(null);
+                        boolean alive = ch instanceof java.nio.channels.SocketChannel
+                                && ((java.nio.channels.SocketChannel) ch).isConnected();
+                        long ok = sLastOk;
+                        if (alive && (ok == 0L || System.currentTimeMillis() - ok < 5000L)) {
+                            param.setResult(null);
+                            XposedBridge.log(TAG + ": h() skipped (connection healthy)");
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                    }
                 }
             } catch (Throwable ignored) {
             }
@@ -768,6 +781,42 @@ public class MainHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {
         } finally {
             sInCloseSocket = false;
+        }
+    }
+
+    private static volatile boolean sAttachFallbackDone = false;
+
+    /**
+     * 兜底：如果 Application.attach 的 hook 没触发（实测有这种情况），
+     * 看门狗和补丁 worker 就永远不启动 → daemon 被 kill 后没人拉起。
+     * 这里在 hooks 装完后主动补一次 onAttach。
+     */
+    private static void ensurePatcherAttached() {
+        if (sAttachFallbackDone) {
+            return;
+        }
+        sAttachFallbackDone = true;
+        try {
+            final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            h.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        android.content.Context ctx =
+                                AndroidAppHelper.currentApplication();
+                        if (ctx == null) {
+                            h.postDelayed(this, 1000L);
+                            return;
+                        }
+                        XposedBridge.log(TAG + ": attach fallback -> DaemonPatcher.onAttach");
+                        DaemonPatcher.onAttach(ctx);
+                    } catch (Throwable t) {
+                        XposedBridge.log(TAG + ": attach fallback failed: " + t);
+                    }
+                }
+            }, 1500L);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": attach fallback schedule failed: " + t);
         }
     }
 
@@ -896,8 +945,6 @@ public class MainHook implements IXposedHookLoadPackage {
                             + " -> close socket for fresh reconnect");
                     closeSocket();
                     nudge();
-                } else if (r0 == null || "".equals(r0)) {
-                    nudge();
                 }
                 return;
             }
@@ -915,13 +962,17 @@ public class MainHook implements IXposedHookLoadPackage {
                 if (res instanceof String) {
                     LAST_OK.put(action, (String) res);
                 }
-                if (res == null || "".equals(res) || "error".equals(res)) {
-                    closeSocket();    // 立刻断掉，让下一轮拿到新连接
+                if ("error".equals(res)) {
+                    closeSocket();    // 真失败才断，让下一轮拿新连接
                     nudge();
                 }
                 param.setResult(res);
-                XposedBridge.log(TAG + ": [main] action=" + action + " took "
-                        + (System.currentTimeMillis() - t0) + "ms");
+                long dt = System.currentTimeMillis() - t0;
+                // 每次调用都写 logcat 本身就是开销（主线程上尤其明显），
+                // 只在真的慢了才记
+                if (dt >= 200L) {
+                    XposedBridge.log(TAG + ": [main] action=" + action + " took " + dt + "ms");
+                }
             } catch (Throwable te) {
                 f.cancel(true);
                 // 超时：优先返回该 action 上一次的成功结果（界面不闪、不弹错），
