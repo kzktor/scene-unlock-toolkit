@@ -105,9 +105,12 @@ public final class DaemonPatcher {
                     }
                     try {
                         if (!isDaemonAliveFast()) {
-                            // 端口没开：连 deny 两轮就自己拉起（App 的 O() 已被我们拦掉，
-                            // 不能等它的 KeepAliveService 了）
-                            sMissRounds = 0;   // 交给 App 自己的 O() 拉起，避免插一脚把界面搞乱
+                            // daemon 不在了（被 kill / 启动失败）：自己直接起二进制。
+                            // 不走 up.sh —— 里面有 am start，会把界面重新拉起、看着像闪一下。
+                            if (++sMissRounds >= 1) {
+                                sMissRounds = 0;
+                                startDaemonDirect();
+                            }
                             continue;
                         }
                         sMissRounds = 0;
@@ -119,10 +122,16 @@ public final class DaemonPatcher {
                         if (!pid.matches("\\d+")) {
                             continue;
                         }
+                        // 只在"数据确实停了"时才续会话。
+                        // 固定 60s 无条件 re-activate 会主动关/开 socket，
+                        // 反而制造每 60s 一次的数据空窗，得不偿失。
                         long now2 = System.currentTimeMillis();
-                        if (now2 - sLastHeartbeat > 60_000L) {
+                        long lastOk = MainHook.getLastOkMillis();
+                        if (lastOk > 0 && now2 - lastOk > 120_000L
+                                && now2 - sLastHeartbeat > 60_000L) {
                             sLastHeartbeat = now2;
-                            log("keepalive: re-activate (60s)");
+                            log("keepalive: data stale " + ((now2 - lastOk) / 1000)
+                                    + "s -> re-activate");
                             MainHook.clearLicenseCache();
                             MainHook.reactivate();
                         }
@@ -377,6 +386,18 @@ public final class DaemonPatcher {
         } else if (out != null && out.contains("differs from patch baseline")) {
             log("daemon binary changed, repatch aborted (offsets need relocation)");
         }
+    }
+
+    /** 直接执行 /data/local/tmp/scene-daemon（App 的 up.sh 早就把它准备好了） */
+    private static void startDaemonDirect() {
+        log("daemon missing -> exec /data/local/tmp/scene-daemon");
+        String out = execSu("cd /data/local/tmp && (export port=14754; "
+                + "nohup ./scene-daemon >/dev/null 2>&1 &) ; sleep 1; pgrep -o scene-daemon", 20);
+        log("started: " + (out == null ? "(no output)" : out.trim()));
+        sPatchedPid = null;
+        writeMarker(null);
+        sLastAttempt = 0L;
+        requestPatch("watchdog: daemon started directly");
     }
 
     /** 从模块 APK 释放 assets/scene_patch/* 到宿主 cacheDir/sp/ */

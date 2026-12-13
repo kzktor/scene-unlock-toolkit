@@ -187,13 +187,14 @@ public class MainHook implements IXposedHookLoadPackage {
         // 拦截 O(boolean)：App 的 KeepAliveService 会周期性 killall+重开 daemon，
         // 把会话授权打断（Unknown error + 数据停更）。只有"当前 daemon 已被补过"才拦，
         // 真没 daemon 时放行让它自己拉起来。
-        tryAnyHookByName(cl, CAND_SOCK, 0, new DiagHook("SOCK"));
+        tryAnyHookByName(cl, CAND_SOCK, 0, new SocketKeepHook());
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
         tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));
         tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));
         tryHookKillallFilter(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
+        tryHookUiBroad(cl);
         tryHookToast(cl);
         startUiWatchdog();
         tryHookServerDispatch(cl);
@@ -638,13 +639,71 @@ public class MainHook implements IXposedHookLoadPackage {
         @Override
         protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
             try {
-                if (System.currentTimeMillis() - sLastOk < 3000L) {
+                // 连接改成"常驻"：除非我们主动 close（出错时），否则不关。
+                // App 原本每个请求批次都关一次再重连，重连窗口里的请求就会超时/卡顿。
+                if (!sInCloseSocket) {
                     param.setResult(null);
                     return;
                 }
             } catch (Throwable ignored) {
             }
             XposedBridge.log(TAG + ": socket closed (idle/exception path)");
+        }
+    }
+
+    /**
+     * 广谱兜底：把 a.lz1（Toast/对话框辅助）里**所有** static 方法都挂上，
+     * 只要参数里出现 CharSequence：
+     *   - 一律把文案写进日志（便于定位到底是哪句提示）
+     *   - 命中黑名单就整条吞掉（setResult(null)）
+     */
+    private static void tryHookUiBroad(ClassLoader cl) {
+        for (String cls : CAND_UI) {
+            try {
+                Class<?> ui = XposedHelpers.findClass(cls, cl);
+                int n = 0;
+                for (final Method m : ui.getDeclaredMethods()) {
+                    if (!java.lang.reflect.Modifier.isStatic(m.getModifiers())) {
+                        continue;
+                    }
+                    final Class<?>[] ps = m.getParameterTypes();
+                    boolean hasText = false;
+                    for (Class<?> c : ps) {
+                        if (c == String.class || c == CharSequence.class) {
+                            hasText = true;
+                            break;
+                        }
+                    }
+                    if (!hasText) {
+                        continue;
+                    }
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            for (Object a : param.args) {
+                                if (!(a instanceof CharSequence)) {
+                                    continue;
+                                }
+                                String txt = a.toString();
+                                if (txt.length() < 2) {
+                                    continue;
+                                }
+                                XposedBridge.log(TAG + ": ui " + m.getName()
+                                        + " text=" + txt.replace('\n', ' '));
+                                if (popupBlocked(txt)) {
+                                    param.setResult(null);
+                                    XposedBridge.log(TAG + ": ui suppressed (" + m.getName() + ")");
+                                    return;
+                                }
+                            }
+                        }
+                    });
+                    n++;
+                }
+                XposedBridge.log(TAG + ": ui broad hooks " + cls + " x" + n);
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + ": ui broad hook FAILED " + cls + ": " + t);
+            }
         }
     }
 
@@ -696,6 +755,22 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static volatile boolean sInCloseSocket = false;
+
+    /** 强制关闭 daemon socket（重新连接用）；跳过 SocketKeepHook 的"保留"逻辑 */
+    static void closeSocket() {
+        if (sFunnelCls == null || sInCloseSocket) {
+            return;
+        }
+        try {
+            sInCloseSocket = true;
+            sFunnelCls.getDeclaredMethod("h").invoke(null);
+        } catch (Throwable ignored) {
+        } finally {
+            sInCloseSocket = false;
+        }
+    }
+
     private static volatile boolean sWatchdogStarted = false;
 
     /**
@@ -722,12 +797,12 @@ public class MainHook implements IXposedHookLoadPackage {
                             }
                         });
                         try {
-                            Thread.sleep(500L);
+                            Thread.sleep(250L);
                         } catch (InterruptedException e) {
                             return;
                         }
                         long gap = System.currentTimeMillis() - pong[0];
-                        if (gap > 2000L && System.currentTimeMillis() - lastDump > 15000L) {
+                        if (gap > 800L && System.currentTimeMillis() - lastDump > 5000L) {
                             lastDump = System.currentTimeMillis();
                             StackTraceElement[] st =
                                     android.os.Looper.getMainLooper().getThread().getStackTrace();
@@ -817,10 +892,16 @@ public class MainHook implements IXposedHookLoadPackage {
             boolean main = Thread.currentThread() == android.os.Looper.getMainLooper().getThread();
             if (!main) {
                 if ("error".equals(r0)) {
-                    XposedBridge.log(TAG + ": REQ error action=" + action);
+                    XposedBridge.log(TAG + ": REQ error action=" + action
+                            + " -> close socket for fresh reconnect");
+                    closeSocket();
+                    nudge();
+                } else if (r0 == null || "".equals(r0)) {
+                    nudge();
                 }
                 return;
             }
+            final Object before = r0;
             final Method m = (Method) param.method;
             java.util.concurrent.Future<Object> f = REQ_POOL.submit(new java.util.concurrent.Callable<Object>() {
                 @Override
@@ -834,6 +915,10 @@ public class MainHook implements IXposedHookLoadPackage {
                 if (res instanceof String) {
                     LAST_OK.put(action, (String) res);
                 }
+                if (res == null || "".equals(res) || "error".equals(res)) {
+                    closeSocket();    // 立刻断掉，让下一轮拿到新连接
+                    nudge();
+                }
                 param.setResult(res);
                 XposedBridge.log(TAG + ": [main] action=" + action + " took "
                         + (System.currentTimeMillis() - t0) + "ms");
@@ -843,6 +928,8 @@ public class MainHook implements IXposedHookLoadPackage {
                 // 没有缓存才退回 error 交给下一轮
                 String cached = LAST_OK.get(action);
                 param.setResult(cached != null ? cached : "error");
+                closeSocket();
+                nudge();
                 XposedBridge.log(TAG + ": [main] action=" + action + " deferred after "
                         + WAIT_MS + "ms" + (cached != null ? " -> stale cache" : " -> error"));
             }
@@ -850,6 +937,11 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     private static volatile long sLastOk = 0L;
+
+    /** 最近一次成功数据响应的时间（供看门狗判断"数据是否真的停了"） */
+    public static long getLastOkMillis() {
+        return sLastOk;
+    }
     private static final java.util.concurrent.ConcurrentHashMap<String, String> LAST_OK =
             new java.util.concurrent.ConcurrentHashMap<String, String>();
 
