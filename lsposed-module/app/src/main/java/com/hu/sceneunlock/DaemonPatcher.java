@@ -75,7 +75,12 @@ public final class DaemonPatcher {
             }, "SceneUnlock-PreStart").start();
             startWorker();
             startWatchdog();
-            applyBackgroundExemption();
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    applyBackgroundExemption();
+                }
+            }, "SceneUnlock-Exempt").start();
             startRenewThread();
         }
     }
@@ -252,26 +257,6 @@ public final class DaemonPatcher {
      * 而 daemon 的授权是会话级的，一重启数据通道就断，界面停在 Unknown error。
      */
     /** App 调 O(boolean) 拉起 daemon 时，若当前 daemon 活着且已打补丁就直接返回成功 */
-    public static boolean shouldSkipRestart() {
-        // KeepAliveService（另一个进程）会周期性调 O() → killall + 重开 daemon，
-        // 把会话授权打断（Unknown error + 数据停更）。那个进程里 sPatchedPid 是空的，
-        // 所以这里用标记文件跨进程判断"当前 daemon 已经被补过"。
-        try {
-            String live = execSu("pgrep -o scene-daemon", 5);
-            if (live == null || !live.trim().matches("\\d+")) {
-                return false;               // 真没 daemon → 让它去启动
-            }
-            String mk = markerPid();
-            boolean same = mk != null && mk.trim().equals(live.trim());
-            if (!same) {
-                return false;               // daemon 换了（新进程还没补）
-            }
-            return true;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
     /**
      * 阻塞等待补丁落地（供裁决漏斗"首次 activate 前先等补丁"用）。
      * 期间会主动发起一次补丁请求；超时返回。
@@ -344,10 +329,6 @@ public final class DaemonPatcher {
             log("patch aborted: no context");
             return;
         }
-        if (!isDaemonRunning()) {
-            log("patch: daemon not running, skip");
-            return;
-        }
         File cache = extractAssets(ctx);
         if (cache == null) {
             log("patch: asset extraction failed");
@@ -357,12 +338,15 @@ public final class DaemonPatcher {
                 + " && cp -f " + cache.getAbsolutePath() + "/* " + PATCH_DIR + "/"
                 + " && chmod 700 " + PATCH_DIR + "/mempoke2 " + PATCH_DIR + "/notexit"
                 + " && sh " + PATCH_DIR + "/repatch.sh 2>&1";
-        String pidOut = execSu("pgrep -o scene-daemon", 5);
         String out = execSu(cmd, 60);
         log("repatch output:\n" + (out == null ? "(no output)" : out.trim()));
         if (out != null && out.contains("patch applied")) {
-            sPatchedPid = pidOut != null && pidOut.trim().matches("\\d+")
-                    ? pidOut.trim() : null;
+            String pidOut = null;
+            java.util.regex.Matcher pm = java.util.regex.Pattern.compile("pid=(\\d+)").matcher(out);
+            if (pm.find()) {
+                pidOut = pm.group(1);
+            }
+            sPatchedPid = pidOut != null && pidOut.matches("\\d+") ? pidOut : null;
             log("patched daemon pid=" + sPatchedPid);
             writeMarker(sPatchedPid);
             sCooldownUntil = 0L;
@@ -491,6 +475,23 @@ public final class DaemonPatcher {
     }
 
     /** 端口探活：连得上 14754 就认为 daemon 活着（不需要 root，也不 fork su） */
+    /** 不存在监听端口时做一次真实的 pgrep（su），刷新存活缓存并返回结果。
+     *  用于 App 的 O() 判活：daemon 空闲时不监听 14754，只靠端口会误判为已死。 */
+    public static boolean isAliveNow() {
+        if (portAlive()) {
+            return true;
+        }
+        String out = execSu("pgrep -o scene-daemon", 5);
+        boolean alive = out != null && out.trim().matches("\\d+");
+        sFastAlive = alive;
+        sFastAt = System.currentTimeMillis();
+        if (alive) {
+            sCachedPid = out.trim();
+            sCachedPidAt = System.currentTimeMillis();
+        }
+        return alive;
+    }
+
     private static boolean portAlive() {
         java.net.Socket so = null;
         try {
@@ -507,6 +508,59 @@ public final class DaemonPatcher {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    private static final Object sFastStartLock = new Object();
+    private static volatile boolean sFastStartRequested = false;
+
+    /** 快速拉起 daemon：跳过 up.sh 里的 shell 步骤，直接 nohup app 自带的二进制；
+     *  轮询 14754 端口直到 timeoutMs；失败返回 false 由调用方回退原版 O()。 */
+    public static boolean fastStartAndWait(long timeoutMs) {
+        if (portAlive()) {
+            return true;
+        }
+        String dir;
+        String bin;
+        try {
+            java.io.File fdir = (sContext != null && sContext.getFilesDir() != null)
+                    ? sContext.getFilesDir()
+                    : new java.io.File("/data/data/com.omarea.vtools/files");
+            java.io.File f = new java.io.File(fdir, "scene-daemon");
+            if (!f.isFile()) {
+                return false;
+            }
+            dir = fdir.getAbsolutePath();
+            bin = f.getAbsolutePath();
+        } catch (Throwable t) {
+            return false;
+        }
+        synchronized (sFastStartLock) {
+            if (!sFastStartRequested) {
+                sFastStartRequested = true;
+                final String cmd = "cd " + dir + " && export GODEBUG=madvdontneed=1,cgocheck=0; "
+                        + "nohup " + bin + " >/dev/null 2>" + dir + "/daemon.log &";
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try { execSu(cmd, 10); } catch (Throwable ignored) { }
+                    }
+                }, "SceneUnlock-FastStart").start();
+            }
+        }
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < end) {
+            if (portAlive()) {
+                return true;
+            }
+            try { Thread.sleep(50L); } catch (InterruptedException e) { break; }
+        }
+        boolean ok = portAlive();
+        if (!ok) {
+            synchronized (sFastStartLock) {
+                sFastStartRequested = false;
+            }
+        }
+        return ok;
     }
 
     /** 是否真的需要 pid：只有"该打补丁"的时候才去 pgrep */
@@ -665,7 +719,7 @@ public final class DaemonPatcher {
                     log("su rc=" + rc);
                     return sb.toString();
                 } catch (IllegalThreadStateException notYet) {
-                    Thread.sleep(200L);
+                    Thread.sleep(50L);
                 }
             }
             p.destroy();

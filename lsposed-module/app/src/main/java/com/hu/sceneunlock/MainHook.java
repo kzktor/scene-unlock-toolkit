@@ -80,12 +80,6 @@ public class MainHook implements IXposedHookLoadPackage {
             {"a.s10", "M"},
             {"a.zz", "M"},
     };
-    /** 拉起 daemon：O(boolean) */
-    private static final String[][] CAND_DAEMON_START = {
-            {"a.q40", "O"},
-            {"a.s10", "O"},
-            {"a.zz", "O"},
-    };
     /** Toast / 对话框辅助类 */
     private static final String[] CAND_UI = {"a.lz1", "a.js1"};
     /** 兑换响应分发器：a(Context, X, String, ExchangeResponse) */
@@ -104,8 +98,6 @@ public class MainHook implements IXposedHookLoadPackage {
         if (!TARGET_PKG.equals(lpp.packageName)) {
             return;
         }
-        XposedBridge.log(TAG + ": entering " + lpp.packageName
-                + " process=" + lpp.processName);
         installAll(lpp.classLoader);
     }
 
@@ -134,25 +126,41 @@ public class MainHook implements IXposedHookLoadPackage {
         // 拦截 O(boolean)：App 的 KeepAliveService 会周期性 killall+重开 daemon，
         // 把会话授权打断（Unknown error + 数据停更）。只有"当前 daemon 已被补过"才拦，
         // 真没 daemon 时放行让它自己拉起来。
-        tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
-        probePowercfg();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                probePowercfg();
+            }
+        }, "SceneUnlock-ProbeCfg").start();
         tryHookPowercfgProbe(cl);
 
         tryHookForceNonAdbStart(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
         // forceMiniOverlayOff(cl);   // 用户要求不改：不做任何偏好写入
-        tryHookNoBlankText(cl);
-        tryHookLz1Text(cl);
-        tryHookToast(cl);     // 只记录文案，不拦截
+        // __DEFER_UI_HOOKS__
         ensurePatcherAttached();
-        tryHookServerDispatch(cl);
-        tryHookPopupFilter(cl);
+        // UI/弹窗类钩子延后 300ms 安装：不占启动关键路径（此时激活判决已被短路，启动阶段不会弹 Unknown error）
+        final ClassLoader uiCl = cl;
+        try {
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    tryHookNoBlankText(uiCl);
+                    tryHookLz1Text(uiCl);
+                    tryHookToast(uiCl);
+                    tryHookServerDispatch(uiCl);
+                    tryHookPopupFilter(uiCl);
+                }
+            }, 300L);
+        } catch (Throwable t) {
+            tryHookNoBlankText(uiCl);
+            tryHookLz1Text(uiCl);
+            tryHookToast(uiCl);
+            tryHookServerDispatch(uiCl);
+            tryHookPopupFilter(uiCl);
+        }
 
-        XposedBridge.log(TAG + ": hooks installed, tags=" + (sInstalled - before + 1)
-                + " verdict=" + lastTarget(CAND_VERDICT)
-                + " mode=" + lastTarget(CAND_MODE)
-                + " state=" + lastTarget(CAND_STATE_B));
     }
 
     private static String lastTarget(String[][] table) {
@@ -174,7 +182,6 @@ public class MainHook implements IXposedHookLoadPackage {
                 if (!INSTALLED.contains(c[0] + "." + c[1])) {
                     XposedBridge.hookMethod(m, hook);
                     INSTALLED.add(c[0] + "." + c[1]);
-                    XposedBridge.log(TAG + ": hooked " + c[0] + "." + c[1]);
                 }
                 return k;
             } catch (Throwable t) {
@@ -319,7 +326,6 @@ public class MainHook implements IXposedHookLoadPackage {
                         }
                     });
                     INSTALLED.add(c[0] + "." + c[1] + "/4");
-                    XposedBridge.log(TAG + ": hooked " + c[0] + "." + c[1] + "/4 (exchange dispatch)");
                     return;
                 }
                 XposedBridge.log(TAG + ": hook " + c[0] + "." + c[1] + "/4 NOT FOUND");
@@ -436,7 +442,6 @@ public class MainHook implements IXposedHookLoadPackage {
                 }
                 if (hits > 0) {
                     INSTALLED.add(uiCls + ".popupfilter");
-                    XposedBridge.log(TAG + ": popup filter hooked x" + hits + " (" + uiCls + ")");
                     return;
                 }
                 XposedBridge.log(TAG + ": popup filter " + uiCls + " no match");
@@ -488,7 +493,6 @@ public class MainHook implements IXposedHookLoadPackage {
             }
             if (hit > 0) {
                 INSTALLED.add(key);
-                XposedBridge.log(TAG + ": hooked " + key + " x" + hit);
                 return true;
             }
             XposedBridge.log(TAG + ": hook " + key + " NOT FOUND");
@@ -548,10 +552,17 @@ public class MainHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         boolean aliveNow = pidsAlive();
-                        // daemon 活着就直接判成功：整个函数体（killall + sh up.sh）都不执行
+                        if (!aliveNow) {
+                            // 空闲的 daemon 不监听 14754，端口探活会误判：补一次真实 pgrep
+                            aliveNow = DaemonPatcher.isAliveNow();
+                        }
                         if (aliveNow) {
                             param.setResult(Boolean.TRUE);
-                            XposedBridge.log(TAG + ": O() short-circuited (daemon alive)");
+                            return;
+                        }
+                        // daemon 不在：直接 nohup 自带二进制（比 up.sh 快），等到端口起来后跳过原版 O()
+                        if (DaemonPatcher.fastStartAndWait(1500L)) {
+                            param.setResult(Boolean.TRUE);
                             return;
                         }
                         if (Boolean.TRUE.equals(param.args[0])) {
@@ -561,7 +572,6 @@ public class MainHook implements IXposedHookLoadPackage {
                 });
                 n++;
             }
-            XposedBridge.log(TAG + ": q40.O non-adb hook x" + n);
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": q40.O hook failed: " + t);
         }
@@ -681,7 +691,6 @@ public class MainHook implements IXposedHookLoadPackage {
                     });
                 }
             }
-            XposedBridge.log(TAG + ": toast hooks installed");
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": toast hook FAILED: " + t);
         }
@@ -767,7 +776,6 @@ public class MainHook implements IXposedHookLoadPackage {
                                         ids.add(rid);
                                     }
                                 }
-                                XposedBridge.log(TAG + ": noBlankText ids=" + ids);
                             } catch (Throwable ignored) {
                             }
                         }
@@ -797,7 +805,6 @@ public class MainHook implements IXposedHookLoadPackage {
                     }
                 });
             }
-            XposedBridge.log(TAG + ": noBlankText hooks armed ids=" + ids);
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": noBlankText failed: " + t);
         }
@@ -844,7 +851,6 @@ public class MainHook implements IXposedHookLoadPackage {
                 });
                 n++;
             }
-            XposedBridge.log(TAG + ": lz1 text hooks x" + n);
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": lz1 text hook failed: " + t);
         }
@@ -880,10 +886,9 @@ public class MainHook implements IXposedHookLoadPackage {
                         } catch (Throwable ignored) {
                         }
                         if (ctx == null) {
-                            h.postDelayed(this, 1000L);
+                            h.postDelayed(this, 200L);
                             return;
                         }
-                        XposedBridge.log(TAG + ": attach fallback -> DaemonPatcher.onAttach");
                         DaemonPatcher.onAttach(ctx);
                         // 每次 App 进程启动后，让 daemon 重新应用一次调度
                         h.postDelayed(new Runnable() {
@@ -896,7 +901,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         XposedBridge.log(TAG + ": attach fallback failed: " + t);
                     }
                 }
-            }, 1500L);
+            }, 0L);
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": attach fallback schedule failed: " + t);
         }
@@ -909,20 +914,6 @@ public class MainHook implements IXposedHookLoadPackage {
      * 就从看门狗线程抓主线程当前调用栈打进日志——下次"卡住"能直接看到卡在哪。
      */
     /** 只测耗时：主线程上超过 50ms 就记一条，用于定位卡顿入口 */
-    private static final class DaemonStartHook extends XC_MethodHook {
-        @Override
-        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-            try {
-                if (DaemonPatcher.shouldSkipRestart()) {
-                    param.setResult(Boolean.TRUE);
-                    XposedBridge.log(TAG + ": daemon restart suppressed (alive & patched)");
-                }
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + ": DaemonStartHook error: " + t);
-            }
-        }
-    }
-
     private static final java.util.concurrent.ExecutorService REQ_POOL =
             java.util.concurrent.Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
                 @Override
@@ -945,7 +936,7 @@ public class MainHook implements IXposedHookLoadPackage {
     /** 只做定位：root 直接确认 /data/powercfg.sh 是否存在（不改 App 行为） */
     private static volatile Boolean sPowercfgExists = null;
 
-    static void probePowercfg() {
+    static synchronized void probePowercfg() {
         if (sPowercfgExists != null) {
             return;
         }
@@ -960,7 +951,6 @@ public class MainHook implements IXposedHookLoadPackage {
             try { p.getOutputStream().close(); } catch (Throwable ignored) { }
             try { p.getErrorStream().close(); } catch (Throwable ignored) { }
             sPowercfgExists = Boolean.valueOf("1".equals(line != null ? line.trim() : ""));
-            XposedBridge.log(TAG + ": powercfg probe -> " + sPowercfgExists);
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": powercfg probe failed: " + t);
         }
@@ -979,13 +969,15 @@ public class MainHook implements IXposedHookLoadPackage {
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
+                        if (sPowercfgExists == null) {
+                            probePowercfg();   // 后台探测未完成：等它同时算完（同一把锁）
+                        }
                         if (Boolean.TRUE.equals(sPowercfgExists)
                                 && !Boolean.TRUE.equals(param.getResult())) {
                             param.setResult(Boolean.TRUE);
                         }
                     }
                 });
-                XposedBridge.log(TAG + ": ua1.v hook armed (powercfg-exists only)");
             }
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": ua1.v hook failed: " + t);
@@ -1006,7 +998,6 @@ public class MainHook implements IXposedHookLoadPackage {
             Object v = ua1.getDeclaredMethod("v").invoke(null);
             boolean ok = Boolean.TRUE.equals(v);
             sSourceRecomputed = ok;   // 失败(false)时下一条成功响应会再触发一次
-            XposedBridge.log(TAG + ": ua1.v() recomputed -> " + v);
         } catch (Throwable t) {
             sSourceRecomputed = false;
             XposedBridge.log(TAG + ": ua1.v recompute failed: " + t);
@@ -1244,7 +1235,6 @@ public class MainHook implements IXposedHookLoadPackage {
             Method m = c.getDeclaredMethod(methodName, sig);
             XposedBridge.hookMethod(m, hook);
             INSTALLED.add(key);
-            XposedBridge.log(TAG + ": hooked " + key);
             return true;
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": hook " + key + " FAILED: " + t);
@@ -1274,7 +1264,6 @@ public class MainHook implements IXposedHookLoadPackage {
             // 真正的 activate 丢到后台线程去打（拿到会话授权即可）。
             if (Thread.currentThread() == android.os.Looper.getMainLooper().getThread()) {
                 param.setResult(SUCCESS_STATE);
-                XposedBridge.log(TAG + ": activate short-circuited (main thread)");
                 new Thread(new Runnable() {
                     @Override
                     public void run() {
