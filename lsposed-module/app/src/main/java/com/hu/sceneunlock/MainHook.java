@@ -136,8 +136,8 @@ public class MainHook implements IXposedHookLoadPackage {
         // 真没 daemon 时放行让它自己拉起来。
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
         probePowercfg();
+        tryHookPowercfgProbe(cl);
 
-        tryHookSchedulerAvailable(cl);
         tryHookForceNonAdbStart(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
@@ -885,7 +885,6 @@ public class MainHook implements IXposedHookLoadPackage {
                         }
                         XposedBridge.log(TAG + ": attach fallback -> DaemonPatcher.onAttach");
                         DaemonPatcher.onAttach(ctx);
-                        ensureSchedulerEnabled();   // 尽早恢复调度开关，别等 UI 读到旧值
                         // 每次 App 进程启动后，让 daemon 重新应用一次调度
                         h.postDelayed(new Runnable() {
                             @Override
@@ -943,25 +942,7 @@ public class MainHook implements IXposedHookLoadPackage {
     private static volatile boolean sSourceRecomputed = false;
 
     /** 清掉 uc1.b 缓存，让 ua1.v() 重新判断 /data/powercfg.sh */
-    public static void recomputeProfileSource() {
-        if (sFunnelCls == null) {
-            return;
-        }
-        try {
-            Class<?> uc1 = XposedHelpers.findClass("a.uc1", sFunnelCls.getClassLoader());
-            java.lang.reflect.Field bf = uc1.getDeclaredField("b");
-            bf.setAccessible(true);
-            bf.set(null, null);
-            Class<?> ua1 = XposedHelpers.findClass("a.ua1", sFunnelCls.getClassLoader());
-            Object v = ua1.getDeclaredMethod("v").invoke(null);
-            sSourceRecomputed = true;
-            XposedBridge.log(TAG + ": ua1.v() recomputed -> " + v);
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": ua1.v recompute failed: " + t);
-        }
-    }
-
-    /** 由 root 直接检查 /data/powercfg.sh，避免依赖 daemon 的 stat（会失败并缓存 false） */
+    /** 只做定位：root 直接确认 /data/powercfg.sh 是否存在（不改 App 行为） */
     private static volatile Boolean sPowercfgExists = null;
 
     static void probePowercfg() {
@@ -985,13 +966,10 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
-    /** 探针：记录调度页每次取到的"配置来源" */
-    /** f61.d() = 调度配置是否可用；为 false 时 App 启动会把 dynamic_control 清零 */
-    private static void tryHookSchedulerAvailable(ClassLoader cl) {
+    /** 只修一个时机问题：启动早期 daemon 未就绪时 ua1.v() 会把 false 永久缓存进 uc1.b。
+     * 仅在 /data/powercfg.sh 确实存在时补正；不存在时保持原值（正版 f61.d() 因此为 false，自动关开关）。*/
+    private static void tryHookPowercfgProbe(ClassLoader cl) {
         try {
-            // ua1.v() 决定"配置来源"是否为 SOURCE_OUTSIDE（外部脚本）；
-            // 它内部靠 daemon stat，启动早期会失败并缓存 false → 调度页显示"未知"。
-            // 这里用 root 探测的结果直接覆盖。
             Class<?> ua1c = XposedHelpers.findClass("a.ua1", cl);
             for (Method m : ua1c.getDeclaredMethods()) {
                 if (!"v".equals(m.getName()) || m.getReturnType() != boolean.class
@@ -1001,35 +979,43 @@ public class MainHook implements IXposedHookLoadPackage {
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (Boolean.TRUE.equals(sPowercfgExists)) {
+                        if (Boolean.TRUE.equals(sPowercfgExists)
+                                && !Boolean.TRUE.equals(param.getResult())) {
                             param.setResult(Boolean.TRUE);
                         }
                     }
                 });
-                XposedBridge.log(TAG + ": ua1.v hook armed");
-            }
-            Class<?> f61 = XposedHelpers.findClass("a.f61", cl);
-            for (Method m : f61.getDeclaredMethods()) {
-                if (!"d".equals(m.getName()) || m.getReturnType() != boolean.class
-                        || m.getParameterTypes().length != 0) {
-                    continue;
-                }
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (!Boolean.TRUE.equals(param.getResult())) {
-                            param.setResult(Boolean.TRUE);
-                            XposedBridge.log(TAG + ": f61.d forced true");
-                        }
-                    }
-                });
-                XposedBridge.log(TAG + ": scheduler-available hook armed");
+                XposedBridge.log(TAG + ": ua1.v hook armed (powercfg-exists only)");
             }
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": f61.d hook failed: " + t);
+            XposedBridge.log(TAG + ": ua1.v hook failed: " + t);
         }
     }
 
+    /** 清掉 uc1.b 后用正版 ua1.v() 重新计算调度来源；失败则保留重试标记，等 daemon 就绪后由成功回调再次触发 */
+    public static void recomputeProfileSource() {
+        if (sFunnelCls == null) {
+            return;
+        }
+        try {
+            Class<?> uc1 = XposedHelpers.findClass("a.uc1", sFunnelCls.getClassLoader());
+            java.lang.reflect.Field bf = uc1.getDeclaredField("b");
+            bf.setAccessible(true);
+            bf.set(null, null);
+            Class<?> ua1 = XposedHelpers.findClass("a.ua1", sFunnelCls.getClassLoader());
+            Object v = ua1.getDeclaredMethod("v").invoke(null);
+            boolean ok = Boolean.TRUE.equals(v);
+            sSourceRecomputed = ok;   // 失败(false)时下一条成功响应会再触发一次
+            XposedBridge.log(TAG + ": ua1.v() recomputed -> " + v);
+        } catch (Throwable t) {
+            sSourceRecomputed = false;
+            XposedBridge.log(TAG + ": ua1.v recompute failed: " + t);
+        }
+    }
+
+
+    /** 探针：记录调度页每次取到的"配置来源" */
+    /** f61.d() = 调度配置是否可用；为 false 时 App 启动会把 dynamic_control 清零 */
     /** 返回值被 App 忽略的请求：只要发出去即可，不能被我们中断 */
     static boolean isFireAndForget(String action) {
         if (action == null) {
@@ -1050,25 +1036,6 @@ public class MainHook implements IXposedHookLoadPackage {
      * 表现为"每次启动不自动启用调度"。
      */
     /** 恢复调度开关（排查期间被清成 false），按需置回 true 并刷新会话 */
-    private static void ensureSchedulerEnabled() {
-        try {
-            Class<?> ui = sFunnelCls.getClassLoader().loadClass("a.lz1");
-            Object prefs = ui.getDeclaredMethod("C").invoke(null);
-            boolean cur = (Boolean) prefs.getClass()
-                    .getMethod("getBoolean", String.class, boolean.class)
-                    .invoke(prefs, "dynamic_control", false);
-            if (!cur) {
-                Object ed = prefs.getClass().getMethod("edit").invoke(prefs);
-                ed.getClass().getMethod("putBoolean", String.class, boolean.class)
-                        .invoke(ed, "dynamic_control", true);
-                ed.getClass().getMethod("apply").invoke(ed);
-                XposedBridge.log(TAG + ": dynamic_control restored -> true");
-            }
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": ensureSchedulerEnabled failed: " + t);
-        }
-    }
-
     private static volatile long sLastSchedulerRefresh = 0L;
 
     public static void refreshScheduler() {
@@ -1076,7 +1043,6 @@ public class MainHook implements IXposedHookLoadPackage {
             if (sFunnelCls == null) {
                 return;
             }
-            ensureSchedulerEnabled();
             long now = System.currentTimeMillis();
             if (now - sLastSchedulerRefresh < 60_000L) {
                 return;   // 60 秒内不重复向 daemon 发 scheduler-refresh（否则每次都会提示"配置文件已更新"）
