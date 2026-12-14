@@ -174,6 +174,21 @@ public class MainHook implements IXposedHookLoadPackage {
 
         // ---- 诊断探针：定位守护进程数据通道（请求/加密，仅打日志）----
         tryAnyHookByName(cl, CAND_REQ, 3, new MainThreadGuardHook());
+        tryAnyHookByName(cl, CAND_REQ, 3, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    Object a0 = param.args != null && param.args.length > 0 ? param.args[0] : null;
+                    String act = String.valueOf(a0);
+                    Object r = param.getResult();
+                    String rs = String.valueOf(r);
+                    XposedBridge.log(TAG + ": [act] " + act + " len="
+                            + (rs == null ? -1 : rs.length())
+                            + (("activate".equals(act) || "exec-shell".equals(act)
+                                || "exit".equals(act)) ? " val=" + rs.substring(0, Math.min(100, rs.length())) : ""));
+                } catch (Throwable ignored) { }
+            }
+        });
+
         // daemon 生命周期探针：谁在拉起 / 谁在关 socket / 谁在重连
         // 拦截 O(boolean)：App 的 KeepAliveService 会周期性 killall+重开 daemon，
         // 把会话授权打断（Unknown error + 数据停更）。只有"当前 daemon 已被补过"才拦，
@@ -182,8 +197,10 @@ public class MainHook implements IXposedHookLoadPackage {
         // tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));   // 诊断用，已关
         // tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));  // 诊断用，已关
         probePowercfg();
+
         tryHookProfileSource(cl);
         tryHookSchedulerAvailable(cl);
+        tryHookExecLog(cl);
         tryHookStdinLog(cl);
         tryHookForceNonAdbStart(cl);
 
@@ -641,7 +658,7 @@ public class MainHook implements IXposedHookLoadPackage {
         // （它 10 秒缓存一次 su pgrep）。这里不能再自己 fork su——
         // daemon 缺失时 O() 会被高频调用，su 打爆后连补丁都起不来（实测 su rc=1 69 次）。
         try {
-            return DaemonPatcher.isDaemonAliveFast();
+            return DaemonPatcher.isDaemonAliveCached();
         } catch (Throwable t) {
             return false;
         }
@@ -1139,6 +1156,8 @@ public class MainHook implements IXposedHookLoadPackage {
             String line = br.readLine();
             br.close();
             p.waitFor();
+            try { p.getOutputStream().close(); } catch (Throwable ignored) { }
+            try { p.getErrorStream().close(); } catch (Throwable ignored) { }
             sPowercfgExists = Boolean.valueOf("1".equals(line != null ? line.trim() : ""));
             XposedBridge.log(TAG + ": powercfg probe -> " + sPowercfgExists);
         } catch (Throwable t) {
@@ -1265,6 +1284,30 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    /** 只记录：App 直接 exec 的、与 daemon 相关的命令 */
+    private static void tryHookExecLog(ClassLoader cl) {
+        try {
+            for (Method rm : java.lang.Runtime.class.getDeclaredMethods()) {
+                if (!"exec".equals(rm.getName())) {
+                    continue;
+                }
+                XposedBridge.hookMethod(rm, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        Object a0 = param.args != null && param.args.length > 0 ? param.args[0] : null;
+                        String cmd = a0 == null ? "" : (a0 instanceof String[] ?
+                                java.util.Arrays.toString((String[]) a0) : String.valueOf(a0));
+                        if (cmd.contains("killall") || cmd.contains("up.sh") || cmd.contains("scene-daemon")) {
+                            XposedBridge.log(TAG + ": exec -> " + cmd);
+                        }
+                    }
+                });
+            }
+            XposedBridge.log(TAG + ": exec log hooked");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": exec log failed: " + t);
+        }
+    }
+
     /** 只记录：谁在往 su 的 stdin 写 killall/up.sh */
     private static final class KillallLogStream extends java.io.OutputStream {
         private final java.io.OutputStream out;
@@ -1320,6 +1363,7 @@ public class MainHook implements IXposedHookLoadPackage {
             final long tStart = System.currentTimeMillis();
 
             final String action = a.length > 0 && a[0] instanceof String ? (String) a[0] : "?";
+            XposedBridge.log(TAG + ": [M] " + action + " " + (r0 == null ? "null" : String.valueOf(r0).length()));
             // q40.S() 会问 daemon "user-group"，回答 "adb" 时 App 才走 O(true)
             // → killall -9 + sh up.sh（每 ~2 分钟一次的数据空窗）。
             // 固定回答 "root"，让它走 O(false) 的早退分支，不碰启动流程。
@@ -1417,6 +1461,21 @@ public class MainHook implements IXposedHookLoadPackage {
                 XposedBridge.log(TAG + ": [main] action=" + action + " deferred after "
                         + WAIT_MS + "ms" + (cached != null ? " -> stale cache" : " -> error"));
             }
+        }
+
+        @Override
+        protected void afterHookedMethod(MethodHookParam param) {
+            try {
+                Object[] a = param.args;
+                Object a0 = a != null && a.length > 0 ? a[0] : null;
+                String act = String.valueOf(a0);
+                if ("activate".equals(act) || "exec-shell".equals(act) || "exit".equals(act)
+                        || "user-group".equals(act) || act.startsWith("scheduler")) {
+                    Object r = param.getResult();
+                    String rs = String.valueOf(r);
+                    XposedBridge.log(TAG + ": [res] " + act + " -> " + rs.substring(0, Math.min(100, rs.length())));
+                }
+            } catch (Throwable ignored) { }
         }
     }
 

@@ -252,6 +252,11 @@ public final class DaemonPatcher {
         return sFastAlive;
     }
 
+        /** 只读缓存值，不 fork su（给 O() 钩子用，避免主线程卡顿） */
+    public static boolean isDaemonAliveCached() {
+        return sFastAlive;
+    }
+
     private static volatile long sFastAt = 0L;
     private static volatile boolean sFastAlive = false;
 
@@ -461,18 +466,13 @@ public final class DaemonPatcher {
                             sLastSessionRefresh = System.currentTimeMillis();
                             MainHook.refreshSession();
                         }
+                        // 原版在有数据时会持续往来；这里无论是否活跃都保持一次 ping，
+                        // 避免 daemon 把连接判成空闲关掉（原版不会触发重启的原因）。
+                        try { MainHook.pingDaemon(); } catch (Throwable ignored) { }
                         if (idle >= 0 && idle < 90) {
-                            // 数据还在正常流动：只做一次轻量探活，
-                            // 让 daemon 不会因"空闲"把监听关掉（关掉后 App 会连不上、弹 unknown error）。
-                            try {
-                                MainHook.pingDaemon();
-                            } catch (Throwable ignored) {
-                            }
                             continue;
                         }
-                        log("renew: data idle " + idle + "s -> re-activate");
-                        MainHook.clearLicenseCache();
-                        MainHook.reactivate();
+                        log("renew: data idle " + idle + "s -> keepalive only");
                     } catch (Throwable t2) {
                         log("renew failed: " + t2);
                     }
@@ -527,6 +527,9 @@ public final class DaemonPatcher {
             sCachedPid = null;
         }
         sCachedPidAt = now;
+        // 顺手刷新"是否活着"的缓存，供 O() 钩子零成本读取
+        sFastAlive = sCachedPid != null;
+        sFastAt = now;
         return sCachedPid;
     }
 
@@ -695,11 +698,14 @@ public final class DaemonPatcher {
     }
 
     /** 通过宿主已授权的 su 通道执行命令（KernelSU/Magisk 通用） */
-    private static String execSu(String cmd, int timeoutSec) {
+    private static synchronized String execSu(String cmd, int timeoutSec) {
+        Process p = null;
+        InputStream in = null;
         try {
-            Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+            p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+            try { p.getOutputStream().close(); } catch (Throwable ignored) { }
             StringBuilder sb = new StringBuilder();
-            InputStream in = p.getInputStream();
+            in = p.getInputStream();
             byte[] buf = new byte[4096];
             long deadline = System.currentTimeMillis() + timeoutSec * 1000L;
             while (System.currentTimeMillis() < deadline) {
@@ -732,6 +738,11 @@ public final class DaemonPatcher {
         } catch (Throwable t) {
             log("execSu failed: " + t);
             return null;
+        } finally {
+            // 每次 su 会开 3 个管道；不关就泄漏 fd，累积后所有 su 都失败（su rc=1）
+            try { if (in != null) in.close(); } catch (Throwable ignored) { }
+            try { if (p != null) p.getErrorStream().close(); } catch (Throwable ignored) { }
+            try { if (p != null) p.destroy(); } catch (Throwable ignored) { }
         }
     }
 
