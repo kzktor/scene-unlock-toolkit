@@ -184,6 +184,7 @@ public class MainHook implements IXposedHookLoadPackage {
         probePowercfg();
         tryHookProfileSource(cl);
         tryHookSchedulerAvailable(cl);
+        tryHookStdinLog(cl);
         tryHookForceNonAdbStart(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
@@ -594,8 +595,10 @@ public class MainHook implements IXposedHookLoadPackage {
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
+                        boolean aliveNow = pidsAlive();
+                        XposedBridge.log(TAG + ": O() enter, portAlive=" + aliveNow);
                         // daemon 活着就直接判成功：整个函数体（killall + sh up.sh）都不执行
-                        if (pidsAlive()) {
+                        if (aliveNow) {
                             param.setResult(Boolean.TRUE);
                             XposedBridge.log(TAG + ": O() short-circuited (daemon alive)");
                             return;
@@ -624,15 +627,23 @@ public class MainHook implements IXposedHookLoadPackage {
      * 这里用本机端口探活，任何 App 都能做。
      */
     static boolean pidsAlive() {
+        // 快路径：端口在听 → 一定活着（不 fork su）
         java.net.Socket so = null;
         try {
             so = new java.net.Socket();
             so.connect(new java.net.InetSocketAddress("127.0.0.1", 14754), 250);
             return true;
-        } catch (Throwable t) {
-            return false;
+        } catch (Throwable ignored) {
         } finally {
             try { if (so != null) so.close(); } catch (Throwable ignored) { }
+        }
+        // 慢路径：daemon 空闲时不监听，改问 DaemonPatcher 的缓存判活
+        // （它 10 秒缓存一次 su pgrep）。这里不能再自己 fork su——
+        // daemon 缺失时 O() 会被高频调用，su 打爆后连补丁都起不来（实测 su rc=1 69 次）。
+        try {
+            return DaemonPatcher.isDaemonAliveFast();
+        } catch (Throwable t) {
+            return false;
         }
     }
 
@@ -1251,6 +1262,51 @@ public class MainHook implements IXposedHookLoadPackage {
             recomputeProfileSource();
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": scheduler-refresh failed: " + t);
+        }
+    }
+
+    /** 只记录：谁在往 su 的 stdin 写 killall/up.sh */
+    private static final class KillallLogStream extends java.io.OutputStream {
+        private final java.io.OutputStream out;
+        private final StringBuilder buf = new StringBuilder();
+
+        KillallLogStream(java.io.OutputStream o) { this.out = o; }
+
+        @Override public void write(int b) throws java.io.IOException {
+            if (b == '\n') {
+                String line = buf.toString();
+                buf.setLength(0);
+                if (line.contains("killall") || line.contains("up.sh")) {
+                    XposedBridge.log(TAG + ": stdin -> " + line.trim());
+                }
+            } else if (buf.length() < 4096) {
+                buf.append((char) b);
+            }
+            out.write(b);
+        }
+    }
+
+    private static void tryHookStdinLog(ClassLoader cl) {
+        try {
+            Class<?> pc = XposedHelpers.findClass("java.lang.UNIXProcess", cl);
+            int hit = 0;
+            for (Method m : pc.getDeclaredMethods()) {
+                if (!"getOutputStream".equals(m.getName()) || m.getParameterTypes().length != 0) {
+                    continue;
+                }
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        Object r = param.getResult();
+                        if (r instanceof java.io.OutputStream) {
+                            param.setResult(new KillallLogStream((java.io.OutputStream) r));
+                        }
+                    }
+                });
+                hit++;
+            }
+            XposedBridge.log(TAG + ": stdin log hooked x" + hit);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": stdin log failed: " + t);
         }
     }
 
