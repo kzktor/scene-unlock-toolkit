@@ -238,20 +238,6 @@ public final class DaemonPatcher {
             log("writeMarker failed: " + t);
         }
     }
-
-    public static boolean isDaemonAliveFast() {
-        long now = System.currentTimeMillis();
-        if (now - sFastAt < 10_000L) {
-            return sFastAlive;
-        }
-        // 注意：不能靠端口判活——daemon 空闲时不 listen（repatch 会打印 "14754 not listening"）。
-        // 用 pgrep，但缓存 10 秒，su 从 30 次/分降到 6 次/分。
-        String out = execSu("pgrep -o scene-daemon", 5);
-        sFastAlive = out != null && out.trim().matches("\\d+");
-        sFastAt = now;
-        return sFastAlive;
-    }
-
         /** 只读缓存值，不 fork su（给 O() 钩子用，避免主线程卡顿） */
     public static boolean isDaemonAliveCached() {
         return sFastAlive;
@@ -265,17 +251,6 @@ public final class DaemonPatcher {
      * 用途：拦截 App 的"重启 daemon"动作——它每两分钟就会 killall + 重新拉起一次，
      * 而 daemon 的授权是会话级的，一重启数据通道就断，界面停在 Unknown error。
      */
-    public static boolean isDaemonAlive() {
-        long now = System.currentTimeMillis();
-        if (now - sAliveCheckAt < 5000L) {
-            return sAliveCached;
-        }
-        String out = execSu("pgrep -o scene-daemon", 5);
-        sAliveCached = out != null && out.trim().matches("\\d+");
-        sAliveCheckAt = now;
-        return sAliveCached;
-    }
-
     /** App 调 O(boolean) 拉起 daemon 时，若当前 daemon 活着且已打补丁就直接返回成功 */
     public static boolean shouldSkipRestart() {
         // KeepAliveService（另一个进程）会周期性调 O() → killall + 重开 daemon，
@@ -301,24 +276,6 @@ public final class DaemonPatcher {
      * 阻塞等待补丁落地（供裁决漏斗"首次 activate 前先等补丁"用）。
      * 期间会主动发起一次补丁请求；超时返回。
      */
-    public static void awaitPatch(long timeoutMs) {
-        if (sPatchedPid != null) {
-            return;
-        }
-        requestPatch("gate: pre-activate");
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
-            if (sPatchedPid != null) {
-                return;
-            }
-            try {
-                Thread.sleep(100L);
-            } catch (InterruptedException e) {
-                return;
-            }
-        }
-    }
-
     /** 实验开关：true=正常打补丁；false=只观察 daemon 生命周期 */
     public static volatile boolean ENABLED = true;
 
@@ -553,17 +510,6 @@ public final class DaemonPatcher {
     }
 
     /** 是否真的需要 pid：只有"该打补丁"的时候才去 pgrep */
-    private static boolean shouldCheckPid() {
-        if (!portAlive()) {
-            return false;
-        }
-        if (sPatchedPid == null) {
-            return true;                       // 还没打过
-        }
-        long now = System.currentTimeMillis();
-        return now - sLastPidCheck > 60_000L;  // 每分钟确认一次 pid 是否换了
-    }
-
     private static volatile long sLastPidCheck = 0L;
 
     /** 直接执行 /data/local/tmp/scene-daemon（App 的 up.sh 早就把它准备好了） */
@@ -687,16 +633,6 @@ public final class DaemonPatcher {
     private static volatile long sLastHeartbeat = 0L;
 
     /** 自己把 scene-daemon 拉起来（等价于 App 的 O() 路径） */
-    private static void startDaemon() {
-        log("daemon missing -> starting via up.sh");
-        String out = execSu("export port=14754; sh /storage/emulated/0/Android/data/"
-                + "com.omarea.vtools/up.sh 2>&1 | tail -3", 30);
-        log("start daemon: " + (out == null ? "(no output)" : out.trim().replace('\n', ' ')));
-        sPatchedPid = null;
-        sLastAttempt = 0L;              // 清冷却，立刻补
-        requestPatch("watchdog: daemon restarted");
-    }
-
     /** 通过宿主已授权的 su 通道执行命令（KernelSU/Magisk 通用） */
     private static synchronized String execSu(String cmd, int timeoutSec) {
         Process p = null;

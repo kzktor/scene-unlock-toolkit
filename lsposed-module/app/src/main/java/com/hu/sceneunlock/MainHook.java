@@ -80,23 +80,11 @@ public class MainHook implements IXposedHookLoadPackage {
             {"a.s10", "M"},
             {"a.zz", "M"},
     };
-    /** daemon 报文加密 j(String)（诊断） */
-    private static final String[][] CAND_ENC = {
-            {"a.q40", "j"},
-            {"a.s10", "j"},
-            {"a.zz", "j"},
-    };
     /** 拉起 daemon：O(boolean) */
     private static final String[][] CAND_DAEMON_START = {
             {"a.q40", "O"},
             {"a.s10", "O"},
             {"a.zz", "O"},
-    };
-    /** socket 生命周期：h() 关闭连接 */
-    private static final String[][] CAND_SOCK = {
-            {"a.q40", "h"},
-            {"a.s10", "h"},
-            {"a.zz", "h"},
     };
     /** Toast / 对话框辅助类 */
     private static final String[] CAND_UI = {"a.lz1", "a.js1"};
@@ -119,44 +107,11 @@ public class MainHook implements IXposedHookLoadPackage {
         XposedBridge.log(TAG + ": entering " + lpp.packageName
                 + " process=" + lpp.processName);
         installAll(lpp.classLoader);
-        if (TARGET_PKG.equals(lpp.processName)) {
-            hookAppAttach(lpp.classLoader);
-        }
     }
 
     /** 拿宿主 Context（供 daemon 自动补丁释放 assets 用）。
      *  魔改 LSPosed 的 legacy XposedHelpers 缺 findAndHookMethod 变体，
      *  必须用 findClass + hookMethod 组合。 */
-    private static void hookAppAttach(ClassLoader cl) {
-        try {
-            Class<?> appClz = XposedHelpers.findClass("android.app.Application", cl);
-            int hit = 0;
-            for (Method m : appClz.getDeclaredMethods()) {
-                if (!"attach".equals(m.getName())) {
-                    continue;
-                }
-                Class<?>[] ps = m.getParameterTypes();
-                if (ps.length == 1 && Context.class.isAssignableFrom(ps[0])) {
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            Object ctx = param.args != null && param.args.length > 0
-                                    ? param.args[0] : null;
-                            if (ctx instanceof Context) {
-                                DaemonPatcher.onAttach((Context) ctx);
-                            }
-                        }
-                    });
-                    hit++;
-                }
-            }
-            XposedBridge.log(TAG + ": hooked Application.attach x" + hit + " (patcher armed)");
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": hook Application.attach FAILED: " + t
-                    + " (verdict hook 仍会兜底触发)");
-        }
-    }
-
     private static synchronized void installAll(ClassLoader cl) {
         if (sInstalled == 0) {
             sInstalled = 1;
@@ -174,34 +129,15 @@ public class MainHook implements IXposedHookLoadPackage {
 
         // ---- 诊断探针：定位守护进程数据通道（请求/加密，仅打日志）----
         tryAnyHookByName(cl, CAND_REQ, 3, new MainThreadGuardHook());
-        tryAnyHookByName(cl, CAND_REQ, 3, new XC_MethodHook() {
-            @Override protected void afterHookedMethod(MethodHookParam param) {
-                try {
-                    Object a0 = param.args != null && param.args.length > 0 ? param.args[0] : null;
-                    String act = String.valueOf(a0);
-                    Object r = param.getResult();
-                    String rs = String.valueOf(r);
-                    XposedBridge.log(TAG + ": [act] " + act + " len="
-                            + (rs == null ? -1 : rs.length())
-                            + (("activate".equals(act) || "exec-shell".equals(act)
-                                || "exit".equals(act)) ? " val=" + rs.substring(0, Math.min(100, rs.length())) : ""));
-                } catch (Throwable ignored) { }
-            }
-        });
 
         // daemon 生命周期探针：谁在拉起 / 谁在关 socket / 谁在重连
         // 拦截 O(boolean)：App 的 KeepAliveService 会周期性 killall+重开 daemon，
         // 把会话授权打断（Unknown error + 数据停更）。只有"当前 daemon 已被补过"才拦，
         // 真没 daemon 时放行让它自己拉起来。
         tryAnyHookByName(cl, CAND_DAEMON_START, 1, new DaemonStartHook());
-        // tryAnyHookByName(cl, CAND_PING, 1, new TimingProbe("ping(U)"));   // 诊断用，已关
-        // tryAnyHookByName(cl, CAND_VER, 0, new TimingProbe("version(o)"));  // 诊断用，已关
         probePowercfg();
 
-        tryHookProfileSource(cl);
         tryHookSchedulerAvailable(cl);
-        tryHookExecLog(cl);
-        tryHookStdinLog(cl);
         tryHookForceNonAdbStart(cl);
 
         // ---- 服务器侧重验弹窗抑制 ----
@@ -210,7 +146,6 @@ public class MainHook implements IXposedHookLoadPackage {
         tryHookLz1Text(cl);
         tryHookToast(cl);     // 只记录文案，不拦截
         ensurePatcherAttached();
-        startUiWatchdog();
         tryHookServerDispatch(cl);
         tryHookPopupFilter(cl);
 
@@ -613,7 +548,6 @@ public class MainHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         boolean aliveNow = pidsAlive();
-                        XposedBridge.log(TAG + ": O() enter, portAlive=" + aliveNow);
                         // daemon 活着就直接判成功：整个函数体（killall + sh up.sh）都不执行
                         if (aliveNow) {
                             param.setResult(Boolean.TRUE);
@@ -665,62 +599,6 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     /** e3 状态机在 root 模式分支里执行 q40.m("killall scene-daemon")，把 daemon 杀掉重启 */
-    private static final class KillallFilterStream extends java.io.OutputStream {
-        private final java.io.OutputStream out;
-
-        KillallFilterStream(java.io.OutputStream o) {
-            this.out = o;
-        }
-
-        @Override
-        public void write(int b) throws java.io.IOException {
-            out.write(b);
-        }
-
-        @Override
-        public void write(byte[] b, int off, int len) throws java.io.IOException {
-            if (len > 0 && len <= 4096) {
-                String s = new String(b, off, len, java.nio.charset.StandardCharsets.UTF_8);
-                if (s.contains("up.sh") && !s.contains("UP.SH LOGGED")) {
-                    StackTraceElement[] st = new Throwable().getStackTrace();
-                    StringBuilder sb = new StringBuilder("UP.SH CALLER:");
-                    for (int i = 1; i < st.length && i < 14; i++) {
-                        sb.append("\n    ").append(st[i]);
-                    }
-                    XposedBridge.log(TAG + ": " + sb);
-                }
-                boolean changed = false;
-
-                if (s.contains("killall scene-daemon")) {
-                    s = s.replace("killall scene-daemon", "echo skip-daemon-kill");
-                    changed = true;
-                }
-                // up.sh 每次都被 App 重写回带 killall -9 的版本（第 18/20/70 行），
-                // 所以在它被执行前把路径换成我们那份去掉 killall 的副本
-
-                if (changed) {
-                    byte[] nb = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                    String t = s.trim().replace('\n', ' ');
-
-                    XposedBridge.log(TAG + ": stream -> " + t.substring(0, Math.min(t.length(), 130)));
-                    out.write(nb, 0, nb.length);
-                    return;
-                }
-            }
-            out.write(b, off, len);
-        }
-
-        @Override
-        public void flush() throws java.io.IOException {
-            out.flush();
-        }
-
-        @Override
-        public void close() throws java.io.IOException {
-            out.close();
-        }
-    }
-
     /**
      * q40.h() = 关 socket。App 在请求之间频繁调用它，每次都重连，
      * 就是"偶发报错/看着卡一下"的来源。刚成功过的 3 秒内不关。
@@ -795,7 +673,6 @@ public class MainHook implements IXposedHookLoadPackage {
                             if (txt == null) {
                                 return;
                             }
-                            XposedBridge.log(TAG + ": toast: " + txt.replace('\n', ' '));
                             if (popupBlocked(txt)) {
                                 param.setResult(null);
                                 XposedBridge.log(TAG + ": toast suppressed");
@@ -811,15 +688,6 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     /** 是否是"杀掉 scene-daemon"的命令（兼容 killall -9 / pkill -f 等写法） */
-    static boolean isDaemonKill(String cmd) {
-        if (cmd == null) {
-            return false;
-        }
-        String c = cmd.toLowerCase();
-        boolean killer = c.contains("killall") || c.contains("pkill") || c.contains("kill -");
-        return killer && c.contains("scene-daemon");
-    }
-
     private static volatile boolean sInCloseSocket = false;
 
     /** 强制关闭 daemon socket（重新连接用）；跳过 SocketKeepHook 的"保留"逻辑 */
@@ -952,8 +820,6 @@ public class MainHook implements IXposedHookLoadPackage {
                         for (Object a : param.args) {
                             if (a instanceof CharSequence && ((CharSequence) a).length() > 0) {
                                 String txt = a.toString();
-                                XposedBridge.log(TAG + ": UI text[" + name + "] "
-                                        + txt.replace('\n', ' '));
                                 if (popupBlocked(txt)) {
                                     param.setResult(null);
                                     XposedBridge.log(TAG + ": UI suppressed[" + name + "]");
@@ -1019,6 +885,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         }
                         XposedBridge.log(TAG + ": attach fallback -> DaemonPatcher.onAttach");
                         DaemonPatcher.onAttach(ctx);
+                        ensureSchedulerEnabled();   // 尽早恢复调度开关，别等 UI 读到旧值
                         // 每次 App 进程启动后，让 daemon 重新应用一次调度
                         h.postDelayed(new Runnable() {
                             @Override
@@ -1042,53 +909,6 @@ public class MainHook implements IXposedHookLoadPackage {
      * UI 卡顿看门狗：每 500ms 往主线程丢一个心跳，若 2s 内没被处理，
      * 就从看门狗线程抓主线程当前调用栈打进日志——下次"卡住"能直接看到卡在哪。
      */
-    private static void startUiWatchdog() {
-        if (sWatchdogStarted) {
-            return;
-        }
-        sWatchdogStarted = true;
-        try {
-            final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
-            Thread t = new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    final long[] pong = { System.currentTimeMillis() };
-                    long lastDump = 0;
-                    while (true) {
-                        h.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                pong[0] = System.currentTimeMillis();
-                            }
-                        });
-                        try {
-                            Thread.sleep(250L);
-                        } catch (InterruptedException e) {
-                            return;
-                        }
-                        long gap = System.currentTimeMillis() - pong[0];
-                        if (gap > 800L && System.currentTimeMillis() - lastDump > 5000L) {
-                            lastDump = System.currentTimeMillis();
-                            StackTraceElement[] st =
-                                    android.os.Looper.getMainLooper().getThread().getStackTrace();
-                            StringBuilder sb = new StringBuilder();
-                            sb.append("UI STALL ").append(gap).append("ms, main stack:");
-                            for (int i = 0; i < st.length && i < 18; i++) {
-                                sb.append("\n    at ").append(st[i]);
-                            }
-                            XposedBridge.log(TAG + ": " + sb);
-                        }
-                    }
-                }
-            }, "SceneUnlock-UiWatchdog");
-            t.setDaemon(true);
-            t.start();
-            XposedBridge.log(TAG + ": UI watchdog started");
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": UI watchdog failed: " + t);
-        }
-    }
-
     /** 只测耗时：主线程上超过 50ms 就记一条，用于定位卡顿入口 */
     private static final class DaemonStartHook extends XC_MethodHook {
         @Override
@@ -1166,27 +986,6 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     /** 探针：记录调度页每次取到的"配置来源" */
-    private static void tryHookProfileSource(ClassLoader cl) {
-        try {
-            Class<?> ua1 = XposedHelpers.findClass("a.ua1", cl);
-            for (Method m : ua1.getDeclaredMethods()) {
-                if (!"l".equals(m.getName()) || m.getReturnType() != String.class
-                        || m.getParameterTypes().length != 0) {
-                    continue;
-                }
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        XposedBridge.log(TAG + ": ua1.l probe -> " + param.getResult());
-                    }
-                });
-                XposedBridge.log(TAG + ": ua1.l probe armed");
-            }
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": ua1.l probe failed: " + t);
-        }
-    }
-
     /** f61.d() = 调度配置是否可用；为 false 时 App 启动会把 dynamic_control 清零 */
     private static void tryHookSchedulerAvailable(ClassLoader cl) {
         try {
@@ -1250,108 +1049,56 @@ public class MainHook implements IXposedHookLoadPackage {
      * 换代之灾修好后 daemon 不再重启，App 启动时就不会再刷新调度，
      * 表现为"每次启动不自动启用调度"。
      */
+    /** 恢复调度开关（排查期间被清成 false），按需置回 true 并刷新会话 */
+    private static void ensureSchedulerEnabled() {
+        try {
+            Class<?> ui = sFunnelCls.getClassLoader().loadClass("a.lz1");
+            Object prefs = ui.getDeclaredMethod("C").invoke(null);
+            boolean cur = (Boolean) prefs.getClass()
+                    .getMethod("getBoolean", String.class, boolean.class)
+                    .invoke(prefs, "dynamic_control", false);
+            if (!cur) {
+                Object ed = prefs.getClass().getMethod("edit").invoke(prefs);
+                ed.getClass().getMethod("putBoolean", String.class, boolean.class)
+                        .invoke(ed, "dynamic_control", true);
+                ed.getClass().getMethod("apply").invoke(ed);
+                XposedBridge.log(TAG + ": dynamic_control restored -> true");
+            }
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": ensureSchedulerEnabled failed: " + t);
+        }
+    }
+
+    private static volatile long sLastSchedulerRefresh = 0L;
+
     public static void refreshScheduler() {
         try {
             if (sFunnelCls == null) {
                 return;
             }
-            Method a = sFunnelCls.getDeclaredMethod("A", String.class);
-            Object r = a.invoke(null, "custom-cache");
-            XposedBridge.log(TAG + ": scheduler-refresh -> " + r);
-            try {
-                Method m = sFunnelCls.getDeclaredMethod("M", String.class, String.class, Long.class);
-                Object st = m.invoke(null, "scheduler-status", "", Long.valueOf(2000L));
-                String t2 = st == null ? "null" : st.toString();
-                XposedBridge.log(TAG + ": scheduler-status -> "
-                        + t2.substring(0, Math.min(t2.length(), 160)));
-            } catch (Throwable ignored) {
+            ensureSchedulerEnabled();
+            long now = System.currentTimeMillis();
+            if (now - sLastSchedulerRefresh < 60_000L) {
+                return;   // 60 秒内不重复向 daemon 发 scheduler-refresh（否则每次都会提示"配置文件已更新"）
             }
+            sLastSchedulerRefresh = now;
+            Method a = sFunnelCls.getDeclaredMethod("A", String.class);
+            a.invoke(null, "custom-cache");
             try {
                 Class<?> f61 = XposedHelpers.findClass("a.f61", sFunnelCls.getClassLoader());
                 Object um = XposedHelpers.getStaticObjectField(f61, "c");
                 XposedHelpers.callMethod(um, "X");
-                XposedBridge.log(TAG + ": scheduler status refreshed (f61.c.X)");
             } catch (Throwable t3) {
                 XposedBridge.log(TAG + ": f61.c.X failed: " + t3);
             }
-            // ua1.v() 把 "/data/powercfg.sh 是否存在" 的结果缓存进静态字段 uc1.b，
-            // 若首次判断发生在 daemon 未就绪时就会永久为 false →
-            // 调度页显示"未知"、f61.d() 变 false、总开关被清。
-            // daemon 就绪后清缓存重算一次。
             recomputeProfileSource();
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": scheduler-refresh failed: " + t);
         }
     }
 
+
     /** 只记录：App 直接 exec 的、与 daemon 相关的命令 */
-    private static void tryHookExecLog(ClassLoader cl) {
-        try {
-            for (Method rm : java.lang.Runtime.class.getDeclaredMethods()) {
-                if (!"exec".equals(rm.getName())) {
-                    continue;
-                }
-                XposedBridge.hookMethod(rm, new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam param) {
-                        Object a0 = param.args != null && param.args.length > 0 ? param.args[0] : null;
-                        String cmd = a0 == null ? "" : (a0 instanceof String[] ?
-                                java.util.Arrays.toString((String[]) a0) : String.valueOf(a0));
-                        if (cmd.contains("killall") || cmd.contains("up.sh") || cmd.contains("scene-daemon")) {
-                            XposedBridge.log(TAG + ": exec -> " + cmd);
-                        }
-                    }
-                });
-            }
-            XposedBridge.log(TAG + ": exec log hooked");
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": exec log failed: " + t);
-        }
-    }
-
-    /** 只记录：谁在往 su 的 stdin 写 killall/up.sh */
-    private static final class KillallLogStream extends java.io.OutputStream {
-        private final java.io.OutputStream out;
-        private final StringBuilder buf = new StringBuilder();
-
-        KillallLogStream(java.io.OutputStream o) { this.out = o; }
-
-        @Override public void write(int b) throws java.io.IOException {
-            if (b == '\n') {
-                String line = buf.toString();
-                buf.setLength(0);
-                if (line.contains("killall") || line.contains("up.sh")) {
-                    XposedBridge.log(TAG + ": stdin -> " + line.trim());
-                }
-            } else if (buf.length() < 4096) {
-                buf.append((char) b);
-            }
-            out.write(b);
-        }
-    }
-
-    private static void tryHookStdinLog(ClassLoader cl) {
-        try {
-            Class<?> pc = XposedHelpers.findClass("java.lang.UNIXProcess", cl);
-            int hit = 0;
-            for (Method m : pc.getDeclaredMethods()) {
-                if (!"getOutputStream".equals(m.getName()) || m.getParameterTypes().length != 0) {
-                    continue;
-                }
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam param) {
-                        Object r = param.getResult();
-                        if (r instanceof java.io.OutputStream) {
-                            param.setResult(new KillallLogStream((java.io.OutputStream) r));
-                        }
-                    }
-                });
-                hit++;
-            }
-            XposedBridge.log(TAG + ": stdin log hooked x" + hit);
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": stdin log failed: " + t);
-        }
-    }
 
     private static final class MainThreadGuardHook extends XC_MethodHook {
         private static final long WAIT_MS = 300L;
@@ -1363,7 +1110,6 @@ public class MainHook implements IXposedHookLoadPackage {
             final long tStart = System.currentTimeMillis();
 
             final String action = a.length > 0 && a[0] instanceof String ? (String) a[0] : "?";
-            XposedBridge.log(TAG + ": [M] " + action + " " + (r0 == null ? "null" : String.valueOf(r0).length()));
             // q40.S() 会问 daemon "user-group"，回答 "adb" 时 App 才走 O(true)
             // → killall -9 + sh up.sh（每 ~2 分钟一次的数据空窗）。
             // 固定回答 "root"，让它走 O(false) 的早退分支，不碰启动流程。
@@ -1463,20 +1209,6 @@ public class MainHook implements IXposedHookLoadPackage {
             }
         }
 
-        @Override
-        protected void afterHookedMethod(MethodHookParam param) {
-            try {
-                Object[] a = param.args;
-                Object a0 = a != null && a.length > 0 ? a[0] : null;
-                String act = String.valueOf(a0);
-                if ("activate".equals(act) || "exec-shell".equals(act) || "exit".equals(act)
-                        || "user-group".equals(act) || act.startsWith("scheduler")) {
-                    Object r = param.getResult();
-                    String rs = String.valueOf(r);
-                    XposedBridge.log(TAG + ": [res] " + act + " -> " + rs.substring(0, Math.min(100, rs.length())));
-                }
-            } catch (Throwable ignored) { }
-        }
     }
 
     private static volatile long sLastOk = 0L;
