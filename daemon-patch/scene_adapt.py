@@ -120,6 +120,14 @@ class Dump(object):
         if os.path.exists(mf):
             self.meta = json.load(open(mf, "r", encoding="utf-8"))
 
+        # maps.txt 里的 file offset（index.tsv 不带这一列，旧 dump 也是）
+        offsets = {}
+        mp0 = os.path.join(path, "maps.txt")
+        if os.path.exists(mp0):
+            for line in open(mp0, "r", encoding="utf-8", errors="replace"):
+                m0 = re.match(r"^([0-9a-f]+)-([0-9a-f]+)\s+(\S+)\s+([0-9a-f]+)", line.strip())
+                if m0:
+                    offsets[m0.group(1)] = int(m0.group(4), 16)
         entries = []
         idxf = os.path.join(path, "index.tsv")
         if os.path.exists(idxf):
@@ -130,6 +138,7 @@ class Dump(object):
                 entries.append({"start": int(parts[0], 16),
                                 "end": int(parts[1], 16),
                                 "perms": parts[2],
+                                "offset": offsets.get(parts[0], 0),
                                 "idx": parts[3],
                                 "name": parts[4] if len(parts) > 4 else ""})
         if not entries:

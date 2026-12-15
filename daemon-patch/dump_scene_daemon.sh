@@ -1,4 +1,5 @@
 #!/system/bin/sh
+export PATH=/system/bin:/system/xbin:/vendor/bin:/odm/bin:/data/adb/ksu/bin:$PATH
 # ============================================================
 # scene-daemon 运行态 dump 采集（适配新版本 Scene 的第一步）
 #
@@ -34,7 +35,7 @@ kill -STOP $PID 2>/dev/null
 IDX=0
 TOT=0
 
-while read -r ADDR PERMS OFFS DEV INODE PATH; do
+while read -r ADDR PERMS OFFS DEV INODE MNAME; do
     case "$ADDR" in *-*) ;; *) continue ;; esac
     case "$PERMS" in
         *r*) ;;
@@ -43,7 +44,7 @@ while read -r ADDR PERMS OFFS DEV INODE PATH; do
     case "$PERMS" in
         ---*) continue ;;
     esac
-    case "$PATH" in
+    case "$MNAME" in
         *"[vvar]"*|*"[vdso]"*|*"[vsyscall]"*|*"[stack]"*|*"[heap]"*) continue ;;
         *"/dev/binder"*|*"/dev/__properties__"*|*"kgsl"*|*"dmabuf"*) continue ;;
     esac
@@ -55,8 +56,8 @@ while read -r ADDR PERMS OFFS DEV INODE PATH; do
     if [ -L "$D" ] && cat "$D" > "$OUT/map_$IDX.bin" 2>/dev/null; then
         SZ2=$(wc -c < "$OUT/map_$IDX.bin")
         if [ "$SZ2" -gt 0 ]; then
-            printf '%s\t%s\t%s\t%s\t%s\n' "$S" "$E" "$PERMS" "$IDX" "${PATH:-anon}" >> "$OUT/index.tsv"
-            echo "    [$IDX] $ADDR $PERMS $SZ2B ${PATH:-anon}" >&2
+            printf '%s\t%s\t%s\t%s\t%s\n' "$S" "$E" "$PERMS" "$IDX" "${MNAME:-anon}" >> "$OUT/index.tsv"
+            echo "    [$IDX] $ADDR $PERMS $SZ2B ${MNAME:-anon}" >&2
             TOT=$((TOT+SZ2))
             IDX=$((IDX+1))
             continue

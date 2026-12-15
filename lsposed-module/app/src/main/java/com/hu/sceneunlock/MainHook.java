@@ -14,6 +14,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 /**
  * Scene工具箱 (com.omarea.vtools) 专业版解锁模块 —— 多版本 hook 表
  *
+ *   N1 2026.12 Alpha3  : a50.g/u/M, kv.a,      f3.b/c, o02, y80, ob1/od1, bm/fm, wj0..ol0
  *   N1 2026.12 Alpha1  : q40.g/u, dv.a,         e3.b/c     (daemon 4.1.0 / 2026.12.06)
  *   N1 2026.10 Alpha10 : s10.g/t, ns.a,         a3.b/c
  *   N1 2026.09 Alpha8  : zz.g/t,  vq.a,         b3.b/c
@@ -46,50 +47,72 @@ public class MainHook implements IXposedHookLoadPackage {
 
     /** 裁决漏斗 g(String) */
     private static final String[][] CAND_VERDICT = {
+            {"a.a50", "g"},   // 2026.12 Alpha3
             {"a.q40", "g"},   // 2026.12 Alpha1
             {"a.s10", "g"},   // 2026.10 Alpha10
             {"a.zz", "g"},    // 2026.09 Alpha8
     };
     /** 工作模式 getter t()/u() -> String */
     private static final String[][] CAND_MODE = {
+            {"a.a50", "u"},   // 2026.12 Alpha3
             {"a.q40", "u"},
             {"a.s10", "t"},
             {"a.zz", "t"},
     };
     /** 授权缓存取值 a() -> String（d3 继承 dv） */
     private static final String[][] CAND_CACHE = {
+            {"a.kv", "a"},    // 2026.12 Alpha3
             {"a.dv", "a"},
             {"a.ns", "a"},
             {"a.vq", "a"},
     };
     /** 状态机 ActivatedStateModel b(String) */
     private static final String[][] CAND_STATE_B = {
+            {"a.f3", "b"},    // 2026.12 Alpha3
             {"a.e3", "b"},
             {"a.a3", "b"},
             {"a.b3", "b"},
     };
     /** 状态机 c() 授权档位 */
     private static final String[][] CAND_STATE_C = {
+            {"a.f3", "c"},    // 2026.12 Alpha3
             {"a.e3", "c"},
             {"a.a3", "c"},
             {"a.b3", "c"},
     };
     /** daemon 请求封装 M(String,String,Long)（诊断） */
     private static final String[][] CAND_REQ = {
+            {"a.a50", "M"},   // 2026.12 Alpha3
             {"a.q40", "M"},
             {"a.s10", "M"},
             {"a.zz", "M"},
     };
     /** Toast / 对话框辅助类 */
-    private static final String[] CAND_UI = {"a.lz1", "a.js1"};
+    private static final String[] CAND_UI = {"a.o02", "a.lz1", "a.js1"};
     /** 兑换响应分发器：a(Context, X, String, ExchangeResponse) */
     private static final String[][] CAND_EXCHANGE = {
+            {"a.y80", "a"},   // 2026.12 Alpha3
             {"a.o80", "a"},
             {"a.p50", "a"},
     };
 
     /** 工作模式静态字段候选名（各版本漂移） */
     private static final String[] MODE_FIELDS = {"n", "l", "m", "f"};
+
+    /** 调度来源判断类（Alpha3=a.ob1，Alpha1=a.ua1）的 v() 候选 */
+    private static final String[] CAND_SOURCE = {"a.ob1", "a.ua1"};
+    /** 调度来源缓存类的静态字段 b（Alpha3=a.od1，Alpha1=a.uc1） */
+    private static final String[] CAND_SOURCE_CACHE = {"a.od1", "a.uc1"};
+
+    private static Class<?> findAnyClass(ClassLoader cl, String[] names) {
+        for (String n : names) {
+            try {
+                return XposedHelpers.findClass(n, cl);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
 
 
     @Override
@@ -191,18 +214,25 @@ public class MainHook implements IXposedHookLoadPackage {
                 return;
             }
             String code = "";
-            try {
-                Class<?> ui = sCacheCls != null ? sCacheCls.getClassLoader().loadClass("a.lz1")
-                        : sFunnelCls.getClassLoader().loadClass("a.lz1");
-                Method prefsM = ui.getDeclaredMethod("C");
-                Object prefs = prefsM.invoke(null);
-                Method get = prefs.getClass().getMethod("getString", String.class, String.class);
-                Object v = get.invoke(prefs, "random_id2", "");
-                if (v instanceof String) {
-                    code = (String) v;
+            boolean prefsLoaded = false;
+            ClassLoader cl = sFunnelCls.getClassLoader();
+            for (String uiName : CAND_UI) {
+                try {
+                    Class<?> ui = cl.loadClass(uiName);
+                    Method prefsM = ui.getDeclaredMethod("C");
+                    Object prefs = prefsM.invoke(null);
+                    Method get = prefs.getClass().getMethod("getString", String.class, String.class);
+                    Object v = get.invoke(prefs, "random_id2", "");
+                    if (v instanceof String) {
+                        code = (String) v;
+                    }
+                    prefsLoaded = true;
+                    break;
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + ": reactivate prefs read failed: " + t);
+            }
+            if (!prefsLoaded) {
+                XposedBridge.log(TAG + ": reactivate prefs read failed");
             }
             // 注意：这里绝对不能调 h() 关连接。
             // h() 会让正在读的 ir1 线程抛 AsynchronousCloseException，
@@ -402,7 +432,9 @@ public class MainHook implements IXposedHookLoadPackage {
      */
     private static void tryHookProcessIcon(ClassLoader cl) {
         final String[][] table = {
-                {"a.ul", "q", "f"},
+                {"a.bm", "q", "f"},    // 2026.12 Alpha3 进程管理列表
+                {"a.fm", "a", "c"},    // 2026.12 Alpha3 主页 CPU 榜
+                {"a.ul", "q", "f"},    // 2026.12 Alpha1
                 {"a.yl", "a", "c"},
                 {"com.omarea.ui.procs.ProcessGroupView", "e", ""},
         };
@@ -417,8 +449,13 @@ public class MainHook implements IXposedHookLoadPackage {
         }
         final android.content.Context ctxRef = appCtx;
         for (final String[] t : table) {
+            final Class<?> k;
             try {
-                final Class<?> k = XposedHelpers.findClass(t[0], cl);
+                k = XposedHelpers.findClass(t[0], cl);
+            } catch (Throwable notFound) {
+                continue;   // 别的版本才有的类
+            }
+            try {
                 final Class<?> pic = XposedHelpers.findClass("com.omarea.model.ProcessInfo", cl);
                 int n = 0;
                 for (final Method m : k.getDeclaredMethods()) {
@@ -484,18 +521,40 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private static void tryHookOverlayRevive(ClassLoader cl) {
         final String[][] table = {
-                {"a.nj0", "b", "B", "C"},   // 迷你悬浮窗
-                {"a.bj0", "b", "e", "f"},   // 通用悬浮窗 2 (FloatMonitorRender)
-                {"a.cj0", "b", "D", "E"},   // 通用悬浮窗 (fw_monitor)
-                {"a.ij0", "c", "o", "p"},   // FPS 悬浮窗
-                {"a.kl0", "c", "h", "i"},   // 温度悬浮窗
-                {"a.fl0", "b", null, "h"},  // 进程悬浮窗
+                {"a.wj0", "b", "B", "C"},   // 2026.12 Alpha3 迷你悬浮窗
+                {"a.lj0", "b", "e", "f"},   // 通用悬浮窗 2 (FloatMonitorRender)
+                {"a.mj0", "b", "D", "E"},   // 通用悬浮窗 (fw_monitor)
+                {"a.rj0", "c", "o", "p"},   // FPS 悬浮窗
+                {"a.tl0", "c", "h", "i"},   // 温度悬浮窗
+                {"a.ol0", "b", null, "h"},  // 进程悬浮窗
+                {"a.nj0", "b", "B", "C"},   // 2026.12 Alpha1
+                {"a.bj0", "b", "e", "f"},
+                {"a.cj0", "b", "D", "E"},
+                {"a.ij0", "c", "o", "p"},
+                {"a.kl0", "c", "h", "i"},
+                {"a.fl0", "b", null, "h"},
         };
         for (final String[] t : table) {
+            final Class<?> k;
             try {
-                final Class<?> k = XposedHelpers.findClass(t[0], cl);
+                k = XposedHelpers.findClass(t[0], cl);
+            } catch (Throwable notFound) {
+                continue;   // 别的版本才有的类
+            }
+            try {
                 final String flagName = t[2];
                 final String viewName = t[3];
+                // 版本候选表里同名类可能是别的东西：只认带这两个静态字段的那个
+                Field vf0 = k.getDeclaredField(viewName);
+                if (!java.lang.reflect.Modifier.isStatic(vf0.getModifiers())) {
+                    continue;
+                }
+                if (flagName != null) {
+                    Field ff0 = k.getDeclaredField(flagName);
+                    if (!java.lang.reflect.Modifier.isStatic(ff0.getModifiers())) {
+                        continue;
+                    }
+                }
                 int n = 0;
                 for (final Method m : k.getDeclaredMethods()) {
                     if (!m.getName().equals(t[1]) || m.getParameterTypes().length != 0) {
@@ -544,7 +603,9 @@ public class MainHook implements IXposedHookLoadPackage {
                 if (n > 0) {
                 }
             } catch (Throwable t2) {
-                XposedBridge.log(TAG + ": overlay revive failed " + t[0] + ": " + t2);
+                if (!(t2 instanceof NoSuchFieldException)) {   // 同名的别版本类，字段对不上就跳过
+                    XposedBridge.log(TAG + ": overlay revive failed " + t[0] + ": " + t2);
+                }
             }
         }
     }
@@ -673,8 +734,12 @@ public class MainHook implements IXposedHookLoadPackage {
      * 这里把参数强制成 false：走 U(32) + 状态判断的非 adb 分支，不碰 killall。
      */
     private static void tryHookForceNonAdbStart(ClassLoader cl) {
+        Class<?> q = sFunnelCls != null ? sFunnelCls : findAnyClass(cl, new String[]{"a.a50", "a.q40"});
+        if (q == null) {
+            XposedBridge.log(TAG + ": O hook: funnel class not found");
+            return;
+        }
         try {
-            Class<?> q = XposedHelpers.findClass("a.q40", cl);
             int n = 0;
             for (Method m : q.getDeclaredMethods()) {
                 if (!"O".equals(m.getName()) || m.getParameterTypes().length != 1
@@ -897,8 +962,9 @@ public class MainHook implements IXposedHookLoadPackage {
     /** 禁掉悬浮窗的"精简/迷你"模式：读永远 false，写直接丢弃 */
     /** 只挂 a.lz1 里真正弹提示的三个方法，记录文案（不拦截） */
     private static void tryHookLz1Text(ClassLoader cl) {
+        for (String uiName : CAND_UI) {
         try {
-            Class<?> ui = XposedHelpers.findClass("a.lz1", cl);
+            Class<?> ui = XposedHelpers.findClass(uiName, cl);
             int n = 0;
             for (final Method m : ui.getDeclaredMethods()) {
                 final String name = m.getName();
@@ -933,8 +999,12 @@ public class MainHook implements IXposedHookLoadPackage {
                 });
                 n++;
             }
+            if (n > 0) {
+                return;
+            }
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": lz1 text hook failed: " + t);
+        }
         }
     }
 
@@ -1035,7 +1105,11 @@ public class MainHook implements IXposedHookLoadPackage {
      * 仅在 /data/powercfg.sh 确实存在时补正；不存在时保持原值（正版 f61.d() 因此为 false，自动关开关）。*/
     private static void tryHookPowercfgProbe(ClassLoader cl) {
         try {
-            Class<?> ua1c = XposedHelpers.findClass("a.ua1", cl);
+            Class<?> ua1c = findAnyClass(cl, CAND_SOURCE);
+            if (ua1c == null) {
+                XposedBridge.log(TAG + ": ua1.v hook: source class not found");
+                return;
+            }
             for (Method m : ua1c.getDeclaredMethods()) {
                 if (!"v".equals(m.getName()) || m.getReturnType() != boolean.class
                         || m.getParameterTypes().length != 0) {
@@ -1065,11 +1139,16 @@ public class MainHook implements IXposedHookLoadPackage {
             return;
         }
         try {
-            Class<?> uc1 = XposedHelpers.findClass("a.uc1", sFunnelCls.getClassLoader());
+            ClassLoader cl = sFunnelCls.getClassLoader();
+            Class<?> ua1 = findAnyClass(cl, CAND_SOURCE);
+            Class<?> uc1 = findAnyClass(cl, CAND_SOURCE_CACHE);
+            if (ua1 == null || uc1 == null) {
+                sSourceRecomputed = false;
+                return;
+            }
             java.lang.reflect.Field bf = uc1.getDeclaredField("b");
             bf.setAccessible(true);
             bf.set(null, null);
-            Class<?> ua1 = XposedHelpers.findClass("a.ua1", sFunnelCls.getClassLoader());
             Object v = ua1.getDeclaredMethod("v").invoke(null);
             boolean ok = Boolean.TRUE.equals(v);
             sSourceRecomputed = ok;   // 失败(false)时下一条成功响应会再触发一次
@@ -1220,15 +1299,19 @@ public class MainHook implements IXposedHookLoadPackage {
                 return;
             }
             String code = "";
-            try {
-                Class<?> ui = sFunnelCls.getClassLoader().loadClass("a.lz1");
-                Object prefs = ui.getDeclaredMethod("C").invoke(null);
-                Object v = prefs.getClass().getMethod("getString", String.class, String.class)
-                        .invoke(prefs, "random_id2", "");
-                if (v instanceof String) {
-                    code = (String) v;
+            ClassLoader cl = sFunnelCls.getClassLoader();
+            for (String uiName : CAND_UI) {
+                try {
+                    Class<?> ui = cl.loadClass(uiName);
+                    Object prefs = ui.getDeclaredMethod("C").invoke(null);
+                    Object v = prefs.getClass().getMethod("getString", String.class, String.class)
+                            .invoke(prefs, "random_id2", "");
+                    if (v instanceof String) {
+                        code = (String) v;
+                    }
+                    break;
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
             }
             Method g = sFunnelCls.getDeclaredMethod("g", String.class);
             Object r = g.invoke(null, code);
@@ -1454,9 +1537,24 @@ public class MainHook implements IXposedHookLoadPackage {
             return sTypeName;
         }
         try {
-            Field f = stateInstance.getClass().getDeclaredField("a");
-            f.setAccessible(true);
-            Context ctx = (Context) f.get(stateInstance);
+            Context ctx = null;
+            for (Field cand : stateInstance.getClass().getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(cand.getModifiers())) {
+                    continue;
+                }
+                if (Context.class.isAssignableFrom(cand.getType())
+                        || cand.getType().isAssignableFrom(Context.class)) {
+                    cand.setAccessible(true);
+                    Object v = cand.get(stateInstance);
+                    if (v instanceof Context) {
+                        ctx = (Context) v;
+                        break;
+                    }
+                }
+            }
+            if (ctx == null) {
+                throw new IllegalStateException("no Context field");
+            }
             Object sid = ctx.getClassLoader()
                     .loadClass("com.omarea.vtools.R$string")
                     .getField("license_perpetual")
