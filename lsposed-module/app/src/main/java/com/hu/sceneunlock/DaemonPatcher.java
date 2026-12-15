@@ -65,7 +65,6 @@ public final class DaemonPatcher {
                 public void run() {
                     try {
                         if (execSu("pgrep -o scene-daemon", 5) == null) {
-                            log("pre-start: daemon not running -> exec");
                             startDaemonDirect();
                         }
                     } catch (Throwable t) {
@@ -92,7 +91,13 @@ public final class DaemonPatcher {
             public void run() {
                 for (int i = 0; i < 30; i++) {
                     if (isDaemonRunning()) {
-                        requestPatch("worker: daemon detected");
+                        String wpid = getPidCached();
+                        String wmk = markerPid();
+                        if (wpid != null && wmk != null && wmk.trim().equals(wpid.trim())) {
+                            sPatchedPid = wpid.trim();
+                        } else {
+                            requestPatch("worker: daemon detected");
+                        }
                         return;
                     }
                     try {
@@ -101,7 +106,6 @@ public final class DaemonPatcher {
                         return;
                     }
                 }
-                log("worker: daemon not seen in 60s, idle");
             }
         }, "SceneUnlock-PatchWorker");
         w.setDaemon(true);
@@ -154,13 +158,14 @@ public final class DaemonPatcher {
                         // 界面看起来像"数据不全/卡住"。
                         if (now2 - sLastHeartbeat > 60_000L) {
                             sLastHeartbeat = now2;
-                            log("keepalive: data stale " + ((now2 - lastOk) / 1000)
-                                    + "s -> re-activate");
                             MainHook.clearLicenseCache();
                             MainHook.reactivate();
                         }
-                        if (!pid.equals(sPatchedPid)) {
-                            sLastAttempt = 0L;   // 换进程了，跳过冷却立刻补
+                        String mk = markerPid();
+                        if (mk != null && mk.trim().equals(pid)) {
+                            sPatchedPid = pid;
+                        } else if (!pid.equals(sPatchedPid)) {
+                            sLastAttempt = 0L;
                             requestPatch("watchdog: daemon pid "
                                     + (sPatchedPid == null ? "(none)" : sPatchedPid)
                                     + " -> " + pid);
@@ -187,8 +192,6 @@ public final class DaemonPatcher {
         return sPatchedPid != null;
     }
 
-    private static volatile long sAliveCheckAt = 0L;
-    private static volatile boolean sAliveCached = false;
 
     /** daemon 是否活着（pgrep，3s 缓存）。注意不能用"连 14754"判断：
      *  daemon 空闲态本来就不监听端口，会误判死亡。 */
@@ -266,21 +269,17 @@ public final class DaemonPatcher {
 
     public static void requestPatch(String why) {
         if (!ENABLED) {
-            log("patch skipped (ENABLED=false): " + why);
             return;
         }
         if (sBusy.get()) {
-            log("patch request ignored (busy): " + why);
             return;
         }
         long now = System.currentTimeMillis();
         if (sLastAttempt != 0 && now - sLastAttempt < COOLDOWN_MS) {
-            log("patch request ignored (cooldown): " + why);
             return;
         }
         if (ensureContext() == null) {
             // Context 未就绪不消耗冷却，Application.attach 后 worker 会重试
-            log("patch deferred (no context yet): " + why);
             return;
         }
         sLastAttempt = now;
@@ -312,7 +311,6 @@ public final class DaemonPatcher {
                     .getMethod("currentApplication").invoke(null);
             if (ctx instanceof Context) {
                 sContext = (Context) ctx;
-                log("context resolved via ActivityThread");
             }
         } catch (Throwable t) {
             log("context fallback failed: " + t);
@@ -339,7 +337,6 @@ public final class DaemonPatcher {
                 + " && chmod 700 " + PATCH_DIR + "/mempoke2 " + PATCH_DIR + "/notexit"
                 + " && sh " + PATCH_DIR + "/repatch.sh 2>&1";
         String out = execSu(cmd, 60);
-        log("repatch output:\n" + (out == null ? "(no output)" : out.trim()));
         if (out != null && out.contains("patch applied")) {
             String pidOut = null;
             java.util.regex.Matcher pm = java.util.regex.Pattern.compile("pid=(\\d+)").matcher(out);
@@ -355,7 +352,6 @@ public final class DaemonPatcher {
             // 否则 daemon 侧仍是过期态，界面会弹 Unknown error、数据再也不刷新。
             MainHook.clearLicenseCache();
             MainHook.reactivate();
-            MainHook.refreshScheduler();   // 补丁就绪后重新应用一次调度
         } else if (out != null && out.contains("differs from patch baseline")) {
             log("daemon binary changed, repatch aborted (offsets need relocation)");
             sCooldownUntil = System.currentTimeMillis() + 60_000L;
@@ -413,7 +409,6 @@ public final class DaemonPatcher {
                         if (idle >= 0 && idle < 90) {
                             continue;
                         }
-                        log("renew: data idle " + idle + "s -> keepalive only");
                     } catch (Throwable t2) {
                         log("renew failed: " + t2);
                     }
@@ -422,7 +417,6 @@ public final class DaemonPatcher {
         }, "SceneUnlock-Renew");
         t.setDaemon(true);
         t.start();
-        log("renew thread started");
     }
 
     /**
@@ -449,7 +443,6 @@ public final class DaemonPatcher {
                 + "am set-standby-bucket com.omarea.vtools active >/dev/null 2>&1; "
                 + "echo exemption-applied";
         String out = execSu(cmd, 15);
-        log("background exemption: " + (out == null ? "(null)" : out.trim()));
     }
 
     private static volatile String sCachedPid = null;
@@ -564,14 +557,11 @@ public final class DaemonPatcher {
     }
 
     /** 是否真的需要 pid：只有"该打补丁"的时候才去 pgrep */
-    private static volatile long sLastPidCheck = 0L;
 
     /** 直接执行 /data/local/tmp/scene-daemon（App 的 up.sh 早就把它准备好了） */
     private static void startDaemonDirect() {
-        log("daemon missing -> exec /data/local/tmp/scene-daemon");
         String out = execSu("cd /data/local/tmp && (export port=14754; "
                 + "nohup ./scene-daemon >/dev/null 2>&1 &) ; sleep 1; pgrep -o scene-daemon", 20);
-        log("started: " + (out == null ? "(no output)" : out.trim()));
         sPatchedPid = null;
         writeMarker(null);
         sLastAttempt = 0L;
@@ -615,7 +605,6 @@ public final class DaemonPatcher {
                 }
                 count++;
             }
-            log("extracted " + count + " patch files from " + apk);
             return count == ASSETS.length ? outDir : null;
         } finally {
             zin.close();
@@ -636,7 +625,6 @@ public final class DaemonPatcher {
                 String src = (String) info.getClass().getField("sourceDir").get(info);
                 if (src != null && src.endsWith(".apk")) {
                     sApkPath = src;
-                    log("module apk via PM: " + src);
                     return src;
                 }
             } catch (Throwable t) {
@@ -716,7 +704,6 @@ public final class DaemonPatcher {
                         }
                         sb.append(new String(buf, 0, n));
                     }
-                    log("su rc=" + rc);
                     return sb.toString();
                 } catch (IllegalThreadStateException notYet) {
                     Thread.sleep(50L);
