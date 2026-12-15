@@ -508,9 +508,20 @@ public class MainHook implements IXposedHookLoadPackage {
                                 Field vf = k.getDeclaredField(viewName);
                                 vf.setAccessible(true);
                                 Object v = vf.get(null);
-                                boolean dead = (v == null)
-                                        || (v instanceof android.view.View
-                                            && !((android.view.View) v).isAttachedToWindow());
+                                boolean dead;
+                                if (v == null) {
+                                    dead = true;
+                                } else if (v instanceof android.view.View) {
+                                    android.view.View vw = (android.view.View) v;
+                                    // addView 后 isAttachedToWindow 要到下次 traversal 才为真，
+                                    // 这期间父 View（ViewRootImpl）/窗口 token 已就绪，不能算死，
+                                    // 否则同一帧里的第二次 show 会再建一个窗口 → 两个悬浮窗。
+                                    dead = !(vw.isAttachedToWindow()
+                                            || vw.getParent() != null
+                                            || vw.getWindowToken() != null);
+                                } else {
+                                    dead = false;
+                                }
                                 if (!dead) {
                                     return;
                                 }
