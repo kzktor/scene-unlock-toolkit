@@ -1199,6 +1199,12 @@ public class MainHook implements IXposedHookLoadPackage {
                 param.setResult("root");
                 return;
             }
+            // kr-script 页面的 visible="run ..." / 脚本取值都走 M("exec-shell", ...)；
+            // 这个结果必须真实返回（原版是阻塞等待）。走主线程 300ms 截断会得到 error,
+            // 导致 附加功能 里的 MIUI / vivo / OPPO / 联发科 / 高通 专属页全部被判定为不可见。
+            if ("exec-shell".equals(action)) {
+                return;
+            }
             boolean main = Thread.currentThread() == android.os.Looper.getMainLooper().getThread();
             if (!main) {
                 long dt0 = System.currentTimeMillis() - tStart;

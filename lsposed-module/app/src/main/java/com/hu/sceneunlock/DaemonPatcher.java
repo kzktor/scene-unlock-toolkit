@@ -530,7 +530,11 @@ public final class DaemonPatcher {
         synchronized (sFastStartLock) {
             if (!sFastStartRequested) {
                 sFastStartRequested = true;
-                final String cmd = "cd " + dir + " && export GODEBUG=madvdontneed=1,cgocheck=0; "
+                // 与正版 up.sh 对齐：PATH 里要有 <files>/toolkit（kr-script 的 `run` 辅助脚本在那里）
+                // 和 ksu/bin；否则 daemon 的 exec-shell 里 `run common/miui_support.sh` 找不到 run，
+                // 附加功能里 MIUI/vivo/OPPO/联发科/高通 等带 visible="run ..." 的专属页会被判为不可见。
+                final String cmd = "cd " + dir + " && export PATH=\"$PATH:" + dir + "/toolkit:/data/adb/ksu/bin\" && "
+                        + "export GODEBUG=madvdontneed=1,cgocheck=0; "
                         + "nohup " + bin + " >/dev/null 2>" + dir + "/daemon.log &";
                 new Thread(new Runnable() {
                     @Override
@@ -560,7 +564,16 @@ public final class DaemonPatcher {
 
     /** 直接执行 /data/local/tmp/scene-daemon（App 的 up.sh 早就把它准备好了） */
     private static void startDaemonDirect() {
+        String tk;
+        try {
+            tk = ((sContext != null && sContext.getFilesDir() != null)
+                    ? sContext.getFilesDir().getAbsolutePath()
+                    : "/data/data/com.omarea.vtools/files") + "/toolkit";
+        } catch (Throwable t) {
+            tk = "/data/data/com.omarea.vtools/files/toolkit";
+        }
         String out = execSu("cd /data/local/tmp && (export port=14754; "
+                + "export PATH=\"$PATH:" + tk + ":/data/adb/ksu/bin\"; "
                 + "nohup ./scene-daemon >/dev/null 2>&1 &) ; sleep 1; pgrep -o scene-daemon", 20);
         sPatchedPid = null;
         writeMarker(null);
