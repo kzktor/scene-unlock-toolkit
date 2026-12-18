@@ -14,6 +14,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 /**
  * Scene工具箱 (com.omarea.vtools) 专业版解锁模块 —— 多版本 hook 表
  *
+ *   N1 2026.12 Alpha6  : u50.g/u/M, fw.a,       g3.b/c, l22, r90, fd1.t/gf1, wm/an, kl0..zm0
  *   N1 2026.12 Alpha3  : a50.g/u/M, kv.a,      f3.b/c, o02, y80, ob1/od1, bm/fm, wj0..ol0
  *   N1 2026.12 Alpha1  : q40.g/u, dv.a,         e3.b/c     (daemon 4.1.0 / 2026.12.06)
  *   N1 2026.10 Alpha10 : s10.g/t, ns.a,         a3.b/c
@@ -47,51 +48,58 @@ public class MainHook implements IXposedHookLoadPackage {
 
     /** 裁决漏斗 g(String) */
     private static final String[][] CAND_VERDICT = {
-            {"a.a50", "g"},   // 2026.12 Alpha3
+                        {"a.u50", "g"},   // 2026.12 Alpha6
+{"a.a50", "g"},   // 2026.12 Alpha3
             {"a.q40", "g"},   // 2026.12 Alpha1
             {"a.s10", "g"},   // 2026.10 Alpha10
             {"a.zz", "g"},    // 2026.09 Alpha8
     };
     /** 工作模式 getter t()/u() -> String */
     private static final String[][] CAND_MODE = {
-            {"a.a50", "u"},   // 2026.12 Alpha3
+                        {"a.u50", "u"},   // 2026.12 Alpha6
+{"a.a50", "u"},   // 2026.12 Alpha3
             {"a.q40", "u"},
             {"a.s10", "t"},
             {"a.zz", "t"},
     };
     /** 授权缓存取值 a() -> String（d3 继承 dv） */
     private static final String[][] CAND_CACHE = {
-            {"a.kv", "a"},    // 2026.12 Alpha3
+                        {"a.fw", "a"},    // 2026.12 Alpha6
+{"a.kv", "a"},    // 2026.12 Alpha3
             {"a.dv", "a"},
             {"a.ns", "a"},
             {"a.vq", "a"},
     };
     /** 状态机 ActivatedStateModel b(String) */
     private static final String[][] CAND_STATE_B = {
-            {"a.f3", "b"},    // 2026.12 Alpha3
+                        {"a.g3", "b"},    // 2026.12 Alpha6
+{"a.f3", "b"},    // 2026.12 Alpha3
             {"a.e3", "b"},
             {"a.a3", "b"},
             {"a.b3", "b"},
     };
     /** 状态机 c() 授权档位 */
     private static final String[][] CAND_STATE_C = {
-            {"a.f3", "c"},    // 2026.12 Alpha3
+                        {"a.g3", "c"},    // 2026.12 Alpha6
+{"a.f3", "c"},    // 2026.12 Alpha3
             {"a.e3", "c"},
             {"a.a3", "c"},
             {"a.b3", "c"},
     };
     /** daemon 请求封装 M(String,String,Long)（诊断） */
     private static final String[][] CAND_REQ = {
-            {"a.a50", "M"},   // 2026.12 Alpha3
+                        {"a.u50", "M"},   // 2026.12 Alpha6
+{"a.a50", "M"},   // 2026.12 Alpha3
             {"a.q40", "M"},
             {"a.s10", "M"},
             {"a.zz", "M"},
     };
     /** Toast / 对话框辅助类 */
-    private static final String[] CAND_UI = {"a.o02", "a.lz1", "a.js1"};
+    private static final String[] CAND_UI = {"a.l22", "a.o02", "a.lz1", "a.js1"};
     /** 兑换响应分发器：a(Context, X, String, ExchangeResponse) */
     private static final String[][] CAND_EXCHANGE = {
-            {"a.y80", "a"},   // 2026.12 Alpha3
+                        {"a.r90", "a"},   // 2026.12 Alpha6
+{"a.y80", "a"},   // 2026.12 Alpha3
             {"a.o80", "a"},
             {"a.p50", "a"},
     };
@@ -100,9 +108,13 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final String[] MODE_FIELDS = {"n", "l", "m", "f"};
 
     /** 调度来源判断类（Alpha3=a.ob1，Alpha1=a.ua1）的 v() 候选 */
-    private static final String[] CAND_SOURCE = {"a.ob1", "a.ua1"};
+    private static final String[][] CAND_SOURCE = {
+            {"a.fd1", "t"},   // 2026.12 Alpha6
+            {"a.ob1", "v"},   // 2026.12 Alpha3
+            {"a.ua1", "v"},   // 2026.12 Alpha1
+    };
     /** 调度来源缓存类的静态字段 b（Alpha3=a.od1，Alpha1=a.uc1） */
-    private static final String[] CAND_SOURCE_CACHE = {"a.od1", "a.uc1"};
+    private static final String[] CAND_SOURCE_CACHE = {"a.gf1", "a.od1", "a.uc1"};
 
     private static Class<?> findAnyClass(ClassLoader cl, String[] names) {
         for (String n : names) {
@@ -432,6 +444,8 @@ public class MainHook implements IXposedHookLoadPackage {
      */
     private static void tryHookProcessIcon(ClassLoader cl) {
         final String[][] table = {
+                {"a.wm", "q", "f"},    // 2026.12 Alpha6 进程管理列表
+                {"a.an", "a", "c"},    // 2026.12 Alpha6 主页 CPU 榜
                 {"a.bm", "q", "f"},    // 2026.12 Alpha3 进程管理列表
                 {"a.fm", "a", "c"},    // 2026.12 Alpha3 主页 CPU 榜
                 {"a.ul", "q", "f"},    // 2026.12 Alpha1
@@ -521,6 +535,12 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private static void tryHookOverlayRevive(ClassLoader cl) {
         final String[][] table = {
+                {"a.kl0", "b", "B", "C"},   // 2026.12 Alpha6 迷你悬浮窗
+                {"a.yk0", "b", "e", "f"},   // 2026.12 Alpha6 通用悬浮窗2 (FloatMonitorRender)
+                {"a.zk0", "b", "D", "E"},   // 2026.12 Alpha6 通用悬浮窗 (fw_monitor)
+                {"a.fl0", "c", "o", "p"},   // 2026.12 Alpha6 FPS 悬浮窗
+                {"a.en0", "c", "h", "i"},   // 2026.12 Alpha6 温度悬浮窗
+                {"a.zm0", "b", null, "h"},  // 2026.12 Alpha6 进程悬浮窗
                 {"a.wj0", "b", "B", "C"},   // 2026.12 Alpha3 迷你悬浮窗
                 {"a.lj0", "b", "e", "f"},   // 通用悬浮窗 2 (FloatMonitorRender)
                 {"a.mj0", "b", "D", "E"},   // 通用悬浮窗 (fw_monitor)
@@ -734,7 +754,7 @@ public class MainHook implements IXposedHookLoadPackage {
      * 这里把参数强制成 false：走 U(32) + 状态判断的非 adb 分支，不碰 killall。
      */
     private static void tryHookForceNonAdbStart(ClassLoader cl) {
-        Class<?> q = sFunnelCls != null ? sFunnelCls : findAnyClass(cl, new String[]{"a.a50", "a.q40"});
+        Class<?> q = sFunnelCls != null ? sFunnelCls : findAnyClass(cl, new String[]{"a.u50", "a.a50", "a.q40"});
         if (q == null) {
             XposedBridge.log(TAG + ": O hook: funnel class not found");
             return;
@@ -1105,31 +1125,43 @@ public class MainHook implements IXposedHookLoadPackage {
      * 仅在 /data/powercfg.sh 确实存在时补正；不存在时保持原值（正版 f61.d() 因此为 false，自动关开关）。*/
     private static void tryHookPowercfgProbe(ClassLoader cl) {
         try {
-            Class<?> ua1c = findAnyClass(cl, CAND_SOURCE);
-            if (ua1c == null) {
-                XposedBridge.log(TAG + ": ua1.v hook: source class not found");
-                return;
-            }
-            for (Method m : ua1c.getDeclaredMethods()) {
-                if (!"v".equals(m.getName()) || m.getReturnType() != boolean.class
-                        || m.getParameterTypes().length != 0) {
-                    continue;
-                }
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (sPowercfgExists == null) {
-                            probePowercfg();   // 后台探测未完成：等它同时算完（同一把锁）
-                        }
-                        if (Boolean.TRUE.equals(sPowercfgExists)
-                                && !Boolean.TRUE.equals(param.getResult())) {
-                            param.setResult(Boolean.TRUE);
+            boolean hooked = false;
+            for (String[] cand : CAND_SOURCE) {
+                try {
+                    Class<?> src = XposedHelpers.findClass(cand[0], cl);
+                    Method target = null;
+                    for (Method m : src.getDeclaredMethods()) {
+                        if (cand[1].equals(m.getName()) && m.getReturnType() == boolean.class
+                                && m.getParameterTypes().length == 0) {
+                            target = m;
+                            break;
                         }
                     }
-                });
+                    if (target == null) {
+                        continue;
+                    }
+                    XposedBridge.hookMethod(target, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (sPowercfgExists == null) {
+                                probePowercfg();
+                            }
+                            if (Boolean.TRUE.equals(sPowercfgExists)
+                                    && !Boolean.TRUE.equals(param.getResult())) {
+                                param.setResult(Boolean.TRUE);
+                            }
+                        }
+                    });
+                    hooked = true;
+                    break;
+                } catch (Throwable inner) {
+                }
+            }
+            if (!hooked) {
+                XposedBridge.log(TAG + ": source probe hook: source class not found");
             }
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": ua1.v hook failed: " + t);
+            XposedBridge.log(TAG + ": source probe hook failed: " + t);
         }
     }
 
@@ -1140,21 +1172,41 @@ public class MainHook implements IXposedHookLoadPackage {
         }
         try {
             ClassLoader cl = sFunnelCls.getClassLoader();
-            Class<?> ua1 = findAnyClass(cl, CAND_SOURCE);
             Class<?> uc1 = findAnyClass(cl, CAND_SOURCE_CACHE);
-            if (ua1 == null || uc1 == null) {
+            if (uc1 == null) {
+                sSourceRecomputed = false;
+                return;
+            }
+            Method vm = null;
+            for (String[] cand : CAND_SOURCE) {
+                try {
+                    Class<?> src = XposedHelpers.findClass(cand[0], cl);
+                    for (Method m : src.getDeclaredMethods()) {
+                        if (cand[1].equals(m.getName()) && m.getReturnType() == boolean.class
+                                && m.getParameterTypes().length == 0) {
+                            vm = m;
+                            break;
+                        }
+                    }
+                    if (vm != null) {
+                        break;
+                    }
+                } catch (Throwable inner) {
+                }
+            }
+            if (vm == null) {
                 sSourceRecomputed = false;
                 return;
             }
             java.lang.reflect.Field bf = uc1.getDeclaredField("b");
             bf.setAccessible(true);
             bf.set(null, null);
-            Object v = ua1.getDeclaredMethod("v").invoke(null);
+            Object v = vm.invoke(null);
             boolean ok = Boolean.TRUE.equals(v);
-            sSourceRecomputed = ok;   // 失败(false)时下一条成功响应会再触发一次
+            sSourceRecomputed = ok;
         } catch (Throwable t) {
             sSourceRecomputed = false;
-            XposedBridge.log(TAG + ": ua1.v recompute failed: " + t);
+            XposedBridge.log(TAG + ": source recompute failed: " + t);
         }
     }
 

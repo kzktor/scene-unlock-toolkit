@@ -130,6 +130,7 @@ public final class DaemonPatcher {
                         return;
                     }
                     try {
+                        promoteDaemonBakIfNeeded();
                         String cachedPid0 = getPidCached();
                         if (cachedPid0 == null) {
                             // daemon 不在了（被 kill / 启动失败）：自己直接起二进制。
@@ -508,7 +509,47 @@ public final class DaemonPatcher {
 
     /** 快速拉起 daemon：跳过 up.sh 里的 shell 步骤，直接 nohup app 自带的二进制；
      *  轮询 14754 端口直到 timeoutMs；失败返回 false 由调用方回退原版 O()。 */
+    private static volatile long sLastBakPoll = 0L;
+
+    /** App 更新 daemon 时只写 scene-daemon-bak（见 App 安装流程）；正版 up.sh 启动时会把它
+     *  mv 成 scene-daemon。模块直接起 daemon 绕过了 up.sh，所以这里自己补上这一步，
+     *  否则升级 App 后一直在跑旧 daemon（新 daemon 的补丁点对不上）。 */
+    private static void promoteDaemonBakIfNeeded() {
+        try {
+            java.io.File fdir = (sContext != null && sContext.getFilesDir() != null)
+                    ? sContext.getFilesDir()
+                    : new java.io.File("/data/data/com.omarea.vtools/files");
+            java.io.File bak = new java.io.File(fdir, "scene-daemon-bak");
+            if (!bak.isFile()) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            if (now - sLastBakPoll < 3000L) {
+                return;
+            }
+            sLastBakPoll = now;
+            String dir = fdir.getAbsolutePath();
+            String cmd = "cd " + dir + " && if [ -f scene-daemon-bak ]; then "
+                    + "killall -9 scene-daemon 2>/dev/null; mv -f scene-daemon-bak scene-daemon; "
+                    + "chmod 777 scene-daemon; echo __PROMOTED__; fi";
+            String out = execSu(cmd, 10);
+            if (out != null && out.contains("__PROMOTED__")) {
+                log("daemon updated: scene-daemon-bak -> scene-daemon");
+                sCachedPid = null;
+                sPatchedPid = null;
+                writeMarker(null);
+                synchronized (sFastStartLock) {
+                    sFastStartRequested = false;
+                }
+                fastStartAndWait(3000L);
+            }
+        } catch (Throwable t) {
+            log("daemon bak promotion failed: " + t);
+        }
+    }
+
     public static boolean fastStartAndWait(long timeoutMs) {
+        promoteDaemonBakIfNeeded();
         if (portAlive()) {
             return true;
         }

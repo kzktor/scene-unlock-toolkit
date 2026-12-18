@@ -149,3 +149,17 @@ OFF_SC=0x2f17c8   (icache 失效 shellcode)
   （`DaemonPatcher.awaitPatch`，上限 6s），实测等待 ≈1.6s，之后 activate 由 daemon
   自己回 `success@<ts>`，会话被授权，数据恢复。
   主线程不做等待（否则白屏/ANR），主线程那一路只靠裁决改写兜底。
+
+---
+
+## 4. N1 2026.12 Alpha6（静态适配，待真机验证）
+
+- App 侧类名映射：`a.u50`（漏斗 g/u/M）、`a.fw`（授权缓存 a）、`a.g3`（状态机 b/c）、`a.l22`（UI X/a/Z/C）、`a.r90`（兑换分发）、`a.fd1.t`（来源判断，Alpha3 是 ob1.v）、`a.gf1.b`（来源缓存）、`a.wm`/`a.an`（进程图标）、`a.kl0/yk0/zk0/fl0/en0/zm0`（6 个悬浮窗）
+- daemon 自己从 APK 的 `res/VN` 静态解包（UPX 魔改：删尾部 32B 标记、把被换掉的 `UPX!` 魔数还原后 `upx -d`）即可拿到与运行态 memfd 等价的可执行段，不必真机 dump。
+- Alpha6 daemon：版本 4.1.0 / 构建 2026.12.17，text memfd `0x60C000 = 6340608 B`
+  - OFF_S1=0x2e1aa4（cmp x0,#0; b.le → nop）
+  - OFF_S2=0x2e00a0（b.gt → b）
+  - OFF_EXIT=0x14dc04（movz x8,#94 → movz x8,#0xffff）
+  - OFF_TIMER=0x2eaa50（expired 分支 b.gt → b）
+  - OFF_SIG1=0x2e8494（版本校验 tbz → b，scene-core 期望版本从 "1.4.0" 变为 "4.1.0"）
+  - OFF_SC=0x60bbd8（尾部空白零区起始 4 字节对齐）
