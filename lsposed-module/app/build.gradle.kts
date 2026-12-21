@@ -10,8 +10,8 @@ android {
         applicationId = "com.hu.sceneunlock"
         minSdk = 26
         targetSdk = 34
-        versionCode = 106
-        versionName = "1.7-alpha1"
+        versionCode = 107
+        versionName = "1.8"
     }
 
     buildTypes {

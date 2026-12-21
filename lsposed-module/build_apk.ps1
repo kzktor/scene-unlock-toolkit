@@ -10,9 +10,9 @@ param(
     [string]$Sdk   = "D:\Android\Sdk",
     [string]$Jdk   = "C:\Program Files\Java\jdk-11.0.32.1",
     [string]$Build = "34.0.0",
-    [string]$Out   = "dist\SceneUnlockLSP-alpha1.apk",
-    [string]$VerCode = "106",
-    [string]$VerName = "1.7-alpha1"
+    [string]$Out   = "dist\SceneUnlockLSP-v1.8.apk",
+    [string]$VerCode = "107",
+    [string]$VerName = "1.8"
 )
 
 $ErrorActionPreference = "Stop"

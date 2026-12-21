@@ -163,3 +163,12 @@ OFF_SC=0x2f17c8   (icache 失效 shellcode)
   - OFF_TIMER=0x2eaa50（expired 分支 b.gt → b）
   - OFF_SIG1=0x2e8494（版本校验 tbz → b，scene-core 期望版本从 "1.4.0" 变为 "4.1.0"）
   - OFF_SC=0x60bbd8（尾部空白零区起始 4 字节对齐）
+
+---
+
+## 5. N1 2026.12 Alpha7（静态适配，待真机验证）
+
+- App 侧类名映射（Alpha6 → Alpha7）：`a.y50`（漏斗 g/u/M/O）、`a.gw`（授权缓存 a）、`a.g3`（状态机）不变、`a.w22`（UI）、`a.v90`（兑换分发）、`a.md1.t()`（来源判断）、`a.pf1`（来源缓存 b）、`a.xm`/`a.bn`（进程图标）、`a.pl0/dl0/el0/kl0/jn0/en0`（6 个悬浮窗）
+- daemon：版本 4.1.0，text memfd `0x301000 = 3,149,824 B`；scene-core 版本校验仍为 4.1.0，分支在 0x5242d4
+  - OFF_S1=0x2108d4、OFF_S2=0x20eed0、OFF_EXIT=0x7c9d4、OFF_TIMER=0x219890、OFF_SIG1=0x2172d4、OFF_SC=0x10
+  - 这次 memfd 尾部没有足够大的零区，SC 放在 memfd 起始的 segment-gap 零区（offset 0x10，vaddr 0x30d000 起，exec 段从 vaddr 0x30db30 才开始）。
