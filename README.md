@@ -66,7 +66,7 @@ MainHook 按 `tryAnyHook` 多候选机制依次尝试，新版本放首位、旧
 | 进程图标 | `a.xm.q(ProcessInfo)` / `a.bn.a(ProcessInfo)` | `a.wm` / `a.an` | `a.bm` / `a.fm` | 图标补丁 | 进程管理/CPU 榜应用图标正常 |
 | 悬浮窗 | `a.pl0 dl0 el0 kl0 jn0 en0` | `a.kl0 yk0 zk0 fl0 en0 zm0` | `a.wj0 lj0 mj0 rj0 tl0 ol0` | 悬浮窗自愈 | 静态 View 已不在窗口时清标记，让原版重挂 |
 
-历史实测：Alpha1 的 `DaemonConfig = {port: 14754, version: "4.1.0", buildTime: "2026.12.06 14:20"}`；N1 2026.12 Alpha6 daemon 4.1.0（2026.12.17）；N1 2026.12 Alpha7 daemon 4.1.0（2026.12.20）。
+历史实测：N1 2026.12 Alpha1 的 `DaemonConfig = {port: 14754, version: "4.1.0", buildTime: "2026.12.06 14:20"}`；N1 2026.12 Alpha6 daemon 4.1.0（2026.12.17）；N1 2026.12 Alpha7 daemon 4.1.0（2026.12.20）。
 
 ### 踩坑记录（LSPosed 2.2.0 + 澎湃OS）
 
@@ -97,17 +97,17 @@ MainHook 按 `tryAnyHook` 多候选机制依次尝试，新版本放首位、旧
 | OFF_EXIT | `0x7c9d4` | `c80b80d2` (`movz x8,#94`) | `e8ff9fd2` (`movz x8,#0xffff`) | exit_group → ENOSYS（防 `os.Exit` 自杀） |
 | OFF_TIMER | `0x219890` | `b.gt` | `07000014` (`b +0x1c`) | expired 分支强制走成功路径 |
 | OFF_SIG1 | `0x2172d4` | `84010036` (`tbz w4,#0`) | `1d000014` (`b +0x74`) | scene-core 版本校验（期望 `4.1.0`）失败分支跳过，防 120s 自杀 |
-| OFF_SC | `0x10` | memfd 起始零区 | 48B shellcode | icache 失效 stub（Alpha7 memfd 尾部无大零区，改用 exec 段前面的 segment 间隙零区） |
+| OFF_SC | `0x10` | memfd 起始零区 | 48B shellcode | icache 失效 stub（N1 2026.12 Alpha7 memfd 尾部无大零区，改用 exec 段前面的 segment 间隙零区） |
 | IMGSZ | 3149824 | - | - | `0x301000` |
 
-**静态解包 daemon**：APK 的 `res/VN`（`raw/daemon`）是 UPX 改壳 —— 去掉尾部 32 字节，把被替换的 `UPX!` 魔数还原（各版本不同：Alpha6 `0x0237b323`、Alpha7 `0x48113986`），再 `upx -d` 即得 ELF；运行态 memfd = 零填充 + exec 段（按页对齐）。`scene_adapt.py locate` 可直接喂由解包结果构造的合成 dump。
+**静态解包 daemon**：APK 的 `res/VN`（`raw/daemon`）是 UPX 改壳 —— 去掉尾部 32 字节，把被替换的 `UPX!` 魔数还原（各版本不同：N1 2026.12 Alpha6 `0x0237b323`、N1 2026.12 Alpha7 `0x48113986`），再 `upx -d` 即得 ELF；运行态 memfd = 零填充 + exec 段（按页对齐）。`scene_adapt.py locate` 可直接喂由解包结果构造的合成 dump。
 
-#### 历史版本参考（N1 2026.12 Alpha8/Alpha10，旧偏移）
+#### 历史版本参考（N1 2026.09 Alpha8 / N1 2026.10 Alpha10，旧偏移）
 
 
 | 偏移 | vaddr | 原始字节 | 补丁字节 | 含义 |
 |---|---|---|---|---|
-**N1 Alpha8**（memfd text 0x2AD000 = 2805760 B，memfd 偏移 = vaddr − 0x2CA000）：
+**N1 2026.09 Alpha8**（memfd text 0x2AD000 = 2805760 B，memfd 偏移 = vaddr − 0x2CA000）：
 
 | memfd 偏移 | vaddr | 原始字节 | 补丁字节 | 含义 |
 |---|---|---|---|---|
@@ -116,13 +116,13 @@ MainHook 按 `tryAnyHook` 多候选机制依次尝试，新版本放首位、旧
 | `0x1ee6ec` | `0x4b86ec` | `00d01291` (`add x0,x0,#0x4b4`) | `00b41291` (`#0x4ad`) | expired 字符串引用 → invalid（对照实验遗留，兼作兜底） |
 | `0x2acf00` | `0x576f00` | 全零（3KB 空白区） | 48B shellcode | icache 失效 stub，`mov x4, xzr; b .` 为完成标志 |
 
-**N1 Alpha10**（memfd text 0x2B9000 = 2854912 B；daemon 有 stub + text 两个 memfd 映射，repatch v4 自动选最大 r-xs 段；SITE3 免除——模块侧改写裁决后字符串兜底无意义）：
+**N1 2026.10 Alpha10**（memfd text 0x2B9000 = 2854912 B；daemon 有 stub + text 两个 memfd 映射，repatch v4 自动选最大 r-xs 段；SITE3 免除——模块侧改写裁决后字符串兜底无意义）：
 
 | memfd 偏移 | 原始字节 | 补丁字节 | 含义 |
 |---|---|---|---|
 | `0x1e554c` | `ad030054` (`b.le`) | `1f2003d5` (`nop`) | Function A：同上，`bl 0x1e3a10`（有效期解析）后 `cmp x0,#0; b.le` 跳失败路径 |
 | `0x1e3b40` | `ac000054` (`b.gt +20`) | `05000014` (`b +20`) | Function B：强制走 success 返回（解析出的时间戳，`success@<ts>`） |
-| `0x2b8938` | 全零（1736B 空白区） | 48B shellcode | icache 失效 stub，同 Alpha8 |
+| `0x2b8938` | 全零（1736B 空白区） | 48B shellcode | icache 失效 stub，同 N1 2026.09 Alpha8 |
 
 裁决字符串 vaddr：`invalid=0xc04ad`、`expired=0xc04b4`、`not-you=0xc04bb`、`success@=0xc0fc0`（LOAD1 rodata）。
 
@@ -191,7 +191,7 @@ python daemon-patch/scene_adapt.py patch  ./scene_dump out/memfd_patched.bin
 python daemon-patch/selftest.py
 ```
 
-定位判据（Alpha8/Alpha10 实测结构，selftest 可复现）：
+定位判据（N1 2026.09 Alpha8 / N1 2026.10 Alpha10 实测结构，selftest 可复现）：
 
 ```
 caller:      ldr/ldr/bl parse_expiry
@@ -206,7 +206,7 @@ success:      ret
 
 ### 人工速查表（算法失效时的兜底）
 
-1. `ps -A | grep scene-daemon` 找 pid，`SIGSTOP` 后 `cat /proc/pid/map_files/<memfd区间> > dump.bin` 拿干净 text（Alpha8 为 0x2AD000、Alpha10 为 0x2B9000，延迟 ≤60ms 防止调度写脏页）。**注意 Alpha10 起 daemon 有 stub（8KB）+ text（2.9MB）两个 r-xs memfd 映射，必须选最大的那段**。
+1. `ps -A | grep scene-daemon` 找 pid，`SIGSTOP` 后 `cat /proc/pid/map_files/<memfd区间> > dump.bin` 拿干净 text（N1 2026.09 Alpha8 为 0x2AD000、N1 2026.10 Alpha10 为 0x2B9000，延迟 ≤60ms 防止调度写脏页）。**注意 N1 2026.10 Alpha10 起 daemon 有 stub（8KB）+ text（2.9MB）两个 r-xs memfd 映射，必须选最大的那段**。
 2. 在 dump 里 `find "expired\x00"` 等裁决字符串 → 得到 vaddr（全 dump 坐标 − LOAD 偏移）。
 3. 扫描 text 段 ADRP+ADD 对引用这些字符串的代码（`scene_adapt.py` 已实现，可直接复用）。
 4. 用 capstone 读出裁决分支（`cmp x0,#0` + `b.le/b.gt`）与 `add x0,x0,#imm` 字符串引用，即可填出上表 4 个偏移。
@@ -232,7 +232,7 @@ lsposed-module/     LSP 模块源码（含 legacy Xposed 桩、内嵌补丁资�
 daemon-patch/       mempoke2.c（ptrace 注入器源码）+ repatch.sh
   scene_adapt.py    跨版本自动定位 / 打补丁 / 生成常量（locate|patch|info）
   dump_scene_daemon.sh  真机运行态 dump 采集
-  selftest.py       定位器回归测试（复现 Alpha10 官方基线，逐字节比对）
+  selftest.py       定位器回归测试（复现 N1 2026.10 Alpha10 官方基线，逐字节比对）
   ADAPT.md          适配新版 Scene 的完整流程
 LICENSE             MIT
 ```
