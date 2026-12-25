@@ -172,3 +172,12 @@ OFF_SC=0x2f17c8   (icache 失效 shellcode)
 - daemon：版本 4.1.0，text memfd `0x301000 = 3,149,824 B`；scene-core 版本校验仍为 4.1.0，分支在 0x5242d4
   - OFF_S1=0x2108d4、OFF_S2=0x20eed0、OFF_EXIT=0x7c9d4、OFF_TIMER=0x219890、OFF_SIG1=0x2172d4、OFF_SC=0x10
   - 这次 memfd 尾部没有足够大的零区，SC 放在 memfd 起始的 segment-gap 零区（offset 0x10，vaddr 0x30d000 起，exec 段从 vaddr 0x30db30 才开始）。
+
+---
+
+## 6. N1 2026.12 Alpha8（静态适配，待真机验证）
+
+- App 侧类名映射（Alpha7 → Alpha8）：`a.w50`（漏斗 g/u/M/O）、`a.ew`（授权缓存 a）、`a.g3`（状态机不变）、`a.v22`（UI）、`a.t90`（兑换分发）、`a.gf1.p()`（来源判断；此前是 md1.t()/fd1.t()/ob1.v()/ua1.v()）、`a.mf1`（来源缓存 b）、`a.um`/`a.ym`（进程图标）、`a.ml0/al0/bl0/hl0/gn0/bn0`（6 个悬浮窗）
+- daemon：`res/VN` 被替换的 UPX 魔数 `0x085cf93c`（字节 `3cf95c08`），`upx -d` 成功；版本 4.1.0 / 构建 2026.12.25；text memfd `0x60d000 = 6,344,704 B`（单 RX 段 vaddr 0 起，偏移=vaddr）
+  - OFF_S1=0x2e1c04、OFF_S2=0x2e0200、OFF_EXIT=0x14dcc4、OFF_TIMER=0x2eabb0、OFF_SIG1=0x2e85f4、OFF_SC=0x60cac0
+- Alpha8 APK 新增 `META-INF/xposed/*`（API 101，scope 含 system/launcher），属于 Scene 自身的模块声明，与我们的 legacy 模块无关。

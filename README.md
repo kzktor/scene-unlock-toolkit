@@ -1,10 +1,10 @@
 # Scene Unlock Toolkit
 
-**当前版本 v1.8** —— 针对 **Scene（com.omarea.vtools）N1 2026.12 Alpha7** 本地会员激活链路的逆向研究工具包：一个 LSPosed 模块（改写激活裁决 + 自动化 daemon 内存热补丁）+ 一套 ptrace 注入工具链 + 一套**跨版本自动定位**工具。适配 LSPosed 2.2.0（legacy 桥接）、澎湃OS（HyperOS）+ KernelSU 真机环境。
+**当前版本 v1.9** —— 针对 **Scene（com.omarea.vtools）N1 2026.12 Alpha8** 本地会员激活链路的逆向研究工具包：一个 LSPosed 模块（改写激活裁决 + 自动化 daemon 内存热补丁）+ 一套 ptrace 注入工具链 + 一套**跨版本自动定位**工具。适配 LSPosed 2.2.0（legacy 桥接）、澎湃OS（HyperOS）+ KernelSU 真机环境。
 
-- 模块：`v1.8`（versionCode 107，`dist/SceneUnlockLSP-v1.8.apk`）
-- 适配：**N1 2026.12 Alpha7**；候选表保留 N1 2026.12 Alpha6 / N1 2026.12 Alpha3 / N1 2026.12 Alpha1 / N1 2026.10 Alpha10 / N1 2026.09 Alpha8 兜底
-- daemon：N1 2026.12 Alpha7 为 4.1.0（构建 2026.12.20），text memfd `0x301000`（3,149,824 B）
+- 模块：`v1.9`（versionCode 108，`dist/SceneUnlockLSP-v1.9.apk`）
+- 适配：**N1 2026.12 Alpha8**；候选表保留 N1 2026.12 Alpha7 / N1 2026.12 Alpha6 / N1 2026.12 Alpha3 / N1 2026.12 Alpha1 / N1 2026.10 Alpha10 / N1 2026.09 Alpha8 兜底
+- daemon：N1 2026.12 Alpha8 为 4.1.0（构建 2026.12.25），text memfd `0x60d000`（6,344,704 B）
 
 > **装好即用？** 完整安装/激活/排障说明见 **[使用教程 USAGE.md](USAGE.md)**；模块下载见 [Releases](https://github.com/hu847266h/scene-unlock-toolkit/releases/latest)。
 >
@@ -49,24 +49,24 @@ stubs/                 手写 legacy Xposed 桩（XC_MethodHook / XposedBridge /
 app/stubs/xposed-stubs.jar   compileOnly 依赖
 ```
 
-### Hook 表（当前版本 v1.8：N1 2026.12 Alpha7）
+### Hook 表（当前版本 v1.9：N1 2026.12 Alpha8）
 
 MainHook 按 `tryAnyHook` 多候选机制依次尝试，新版本放首位、旧版本保留兜底（混淆名随版本漂移，方法短名与结构只在小版本间保持）。
 
-| 功能 | N1 2026.12 Alpha7 | N1 2026.12 Alpha6 | N1 2026.12 Alpha3 | Hook | 作用 |
+| 功能 | N1 2026.12 Alpha8 | N1 2026.12 Alpha7 | N1 2026.12 Alpha6 | Hook | 作用 |
 |---|---|---|---|---|---|
-| 裁决漏斗 | `a.y50.g(String)` | `a.u50.g(String)` | `a.a50.g(String)` | `DaemonVerdictHook` | 改写 daemon 裁决：`expired/invalid` → `success@4102444800000`（2100-01-01） |
-| 工作模式闸 | `a.y50.u()`（字段 `n`） | `a.u50.u()` | `a.a50.u()` | `WorkingModeHook` | daemon 在线时强制返回 `root`，并同步写掉模式静态字段 |
-| daemon 请求 | `a.y50.M(String,String,Long)` | `a.u50.M` | `a.a50.M` | `MainThreadGuardHook` | 主线程调用移到后台线程（`exec-shell` 除外，走原版阻塞调用） |
-| 授权缓存 | `a.gw.a()` | `a.fw.a()` | `a.kv.a()` | `DaemonVerdictHook` | 同上（缓存 toString 的数据源，供状态机读取） |
-| 激活状态机 | `a.g3.b(String)` / `c()` | `a.g3` | `a.f3` | `StateModelHook` | 强制 `ActivatedStateModel` 为已激活/永久专业版 |
-| UI 辅助 | `a.w22`（`C()/X/a/Z`） | `a.l22` | `a.o02` | 文案过滤 / 偏好读取 | 吞掉 license 失败类 toast/对话框，读取 `random_id2` |
-| 兑换分发 | `a.v90.a/4` | `a.r90.a/4` | `a.y80.a/4` | `ExchangeDispatchHook` | 服务器拒绝时不弹盗版提示 |
-| 调度来源 / 缓存 | `a.md1.t()` / `a.pf1.b` | `a.fd1.t()` / `a.gf1.b` | `a.ob1.v()` / `a.od1.b` | 来源判断 | `/data/powercfg.sh` 探测与缓存刷新 |
-| 进程图标 | `a.xm.q(ProcessInfo)` / `a.bn.a(ProcessInfo)` | `a.wm` / `a.an` | `a.bm` / `a.fm` | 图标补丁 | 进程管理/CPU 榜应用图标正常 |
-| 悬浮窗 | `a.pl0 dl0 el0 kl0 jn0 en0` | `a.kl0 yk0 zk0 fl0 en0 zm0` | `a.wj0 lj0 mj0 rj0 tl0 ol0` | 悬浮窗自愈 | 静态 View 已不在窗口时清标记，让原版重挂 |
+| 裁决漏斗 | `a.w50.g(String)` | `a.y50.g(String)` | `a.u50.g(String)` | `DaemonVerdictHook` | 改写 daemon 裁决：`expired/invalid` → `success@4102444800000`（2100-01-01） |
+| 工作模式闸 | `a.w50.u()`（字段 `n`） | `a.y50.u()` | `a.u50.u()` | `WorkingModeHook` | daemon 在线时强制返回 `root`，并同步写掉模式静态字段 |
+| daemon 请求 | `a.w50.M(String,String,Long)` | `a.y50.M` | `a.u50.M` | `MainThreadGuardHook` | 主线程调用移到后台线程（`exec-shell` 除外，走原版阻塞调用） |
+| 授权缓存 | `a.ew.a()` | `a.gw.a()` | `a.fw.a()` | `DaemonVerdictHook` | 同上（缓存 toString 的数据源，供状态机读取） |
+| 激活状态机 | `a.g3.b(String)` / `c()` | `a.g3` | `a.g3` | `StateModelHook` | 强制 `ActivatedStateModel` 为已激活/永久专业版 |
+| UI 辅助 | `a.v22`（`C()/X/a/Z`） | `a.w22` | `a.l22` | 文案过滤 / 偏好读取 | 吞掉 license 失败类 toast/对话框，读取 `random_id2` |
+| 兑换分发 | `a.t90.a/4` | `a.v90.a/4` | `a.r90.a/4` | `ExchangeDispatchHook` | 服务器拒绝时不弹盗版提示 |
+| 调度来源 / 缓存 | `a.gf1.p()` / `a.mf1.b` | `a.md1.t()` / `a.pf1.b` | `a.fd1.t()` / `a.gf1.b` | 来源判断 | `/data/powercfg.sh` 探测与缓存刷新 |
+| 进程图标 | `a.um.q(ProcessInfo)` / `a.ym.a(ProcessInfo)` | `a.xm.q(ProcessInfo)` / `a.bn.a(ProcessInfo)` | `a.wm` / `a.an` | 图标补丁 | 进程管理/CPU 榜应用图标正常 |
+| 悬浮窗 | `a.ml0 al0 bl0 hl0 gn0 bn0` | `a.pl0 dl0 el0 kl0 jn0 en0` | `a.kl0 yk0 zk0 fl0 en0 zm0` | 悬浮窗自愈 | 静态 View 已不在窗口时清标记，让原版重挂 |
 
-历史实测：N1 2026.12 Alpha1 的 `DaemonConfig = {port: 14754, version: "4.1.0", buildTime: "2026.12.06 14:20"}`；N1 2026.12 Alpha6 daemon 4.1.0（2026.12.17）；N1 2026.12 Alpha7 daemon 4.1.0（2026.12.20）。
+历史实测：N1 2026.12 Alpha1 的 `DaemonConfig = {port: 14754, version: "4.1.0", buildTime: "2026.12.06 14:20"}`；N1 2026.12 Alpha6 daemon 4.1.0（2026.12.17）；N1 2026.12 Alpha7 daemon 4.1.0（2026.12.20）；N1 2026.12 Alpha8 daemon 4.1.0（2026.12.25）。
 
 ### 踩坑记录（LSPosed 2.2.0 + 澎湃OS）
 
@@ -88,19 +88,19 @@ MainHook 按 `tryAnyHook` 多候选机制依次尝试，新版本放首位、旧
 
 ### 补丁点
 
-**最新：N1 2026.12 Alpha7**（daemon 4.1.0 / 2026.12.20，text memfd `0x301000` = 3,149,824 B；memfd 偏移 = vaddr − `0x30d000`）：
+**最新：N1 2026.12 Alpha8**（daemon 4.1.0 / 2026.12.25，text memfd `0x60d000` = 6,344,704 B；单 RX 段 vaddr 0 起，memfd 偏移 = vaddr）：
 
 | 项 | memfd 偏移 | 原始字节 | 补丁字节 | 含义 |
 |---|---|---|---|---|
-| OFF_S1 | `0x2108d4` | `ad030054` (`b.le`) | `1f2003d5` (`nop`) | SITE1：`cmp x0,#0; b.le` → nop，放行 success 路径 |
-| OFF_S2 | `0x20eed0` | `ac000054` (`b.gt`) | `05000014` (`b +0x14`) | SITE2：`b.gt` → 无条件 `b` |
-| OFF_EXIT | `0x7c9d4` | `c80b80d2` (`movz x8,#94`) | `e8ff9fd2` (`movz x8,#0xffff`) | exit_group → ENOSYS（防 `os.Exit` 自杀） |
-| OFF_TIMER | `0x219890` | `b.gt` | `07000014` (`b +0x1c`) | expired 分支强制走成功路径 |
-| OFF_SIG1 | `0x2172d4` | `84010036` (`tbz w4,#0`) | `1d000014` (`b +0x74`) | scene-core 版本校验（期望 `4.1.0`）失败分支跳过，防 120s 自杀 |
-| OFF_SC | `0x10` | memfd 起始零区 | 48B shellcode | icache 失效 stub（N1 2026.12 Alpha7 memfd 尾部无大零区，改用 exec 段前面的 segment 间隙零区） |
-| IMGSZ | 3149824 | - | - | `0x301000` |
+| OFF_S1 | `0x2e1c04` | `ad030054` (`b.le`) | `1f2003d5` (`nop`) | SITE1：`cmp x0,#0; b.le` → nop，放行 success 路径 |
+| OFF_S2 | `0x2e0200` | `ac000054` (`b.gt`) | `05000014` (`b +0x14`) | SITE2：`b.gt` → 无条件 `b` |
+| OFF_EXIT | `0x14dcc4` | `c80b80d2` (`movz x8,#94`) | `e8ff9fd2` (`movz x8,#0xffff`) | exit_group → ENOSYS（防 `os.Exit` 自杀） |
+| OFF_TIMER | `0x2eabb0` | `b.gt` | `07000014` (`b +0x1c`) | expired 分支强制走成功路径 |
+| OFF_SIG1 | `0x2e85f4` | `84010036` (`tbz w4,#0`) | `1d000014` (`b +0x74`) | scene-core 版本校验（期望 `4.1.0`）失败分支跳过，防 120s 自杀 |
+| OFF_SC | `0x60cac0` | exec 段尾部零填充区 | 48B shellcode | icache 失效 stub |
+| IMGSZ | 6344704 | - | - | `0x60d000` |
 
-**静态解包 daemon**：APK 的 `res/VN`（`raw/daemon`）是 UPX 改壳 —— 去掉尾部 32 字节，把被替换的 `UPX!` 魔数还原（各版本不同：N1 2026.12 Alpha6 `0x0237b323`、N1 2026.12 Alpha7 `0x48113986`），再 `upx -d` 即得 ELF；运行态 memfd = 零填充 + exec 段（按页对齐）。`scene_adapt.py locate` 可直接喂由解包结果构造的合成 dump。
+**静态解包 daemon**：APK 的 `res/VN`（`raw/daemon`）是 UPX 改壳 —— 去掉尾部 32 字节，把被替换的 `UPX!` 魔数还原（各版本不同：N1 2026.12 Alpha6 `0x0237b323`、N1 2026.12 Alpha7 `0x48113986`、N1 2026.12 Alpha8 `0x085cf93c`），再 `upx -d` 即得 ELF；运行态 memfd = 零填充 + exec 段（按页对齐）。`scene_adapt.py locate` 可直接喂由解包结果构造的合成 dump。
 
 #### 历史版本参考（N1 2026.09 Alpha8 / N1 2026.10 Alpha10，旧偏移）
 
@@ -212,7 +212,7 @@ success:      ret
 4. 用 capstone 读出裁决分支（`cmp x0,#0` + `b.le/b.gt`）与 `add x0,x0,#imm` 字符串引用，即可填出上表 4 个偏移。
 5. memfd 偏移 = vaddr − 0x2CA000（LOAD2 的 vaddr/文件差，从 program header 算）。
 
-## 结论与已知限制（截至 v1.8 / N1 2026.12 Alpha7）
+## 结论与已知限制（截至 v1.9 / N1 2026.12 Alpha8）
 
 - **解锁要两半**：授权校验在本地；App 侧只展示裁决，daemon 侧是会话级授权，决定 exec 类 action 有没有数据。所以必须 App 侧改裁决 + daemon 侧内存补丁同时做。
 - **daemon 授权是会话级的**：只改写 App 侧裁决，界面会显示专业版但实时数据全空。模块在非主线程的首次 `activate` 前会等补丁落地（上限 6s），保证 daemon 自己回 `success`；主线程那一路不等，只做裁决兜底。

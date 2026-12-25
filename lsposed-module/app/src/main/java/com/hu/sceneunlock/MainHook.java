@@ -14,6 +14,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 /**
  * Scene工具箱 (com.omarea.vtools) 专业版解锁模块 —— 多版本 hook 表
  *
+ *   N1 2026.12 Alpha8  : w50.g/u/M, ew.a,       g3.b/c, v22, t90, gf1.p/mf1, um/ym, ml0..bn0
  *   N1 2026.12 Alpha7  : y50.g/u/M, gw.a,       g3.b/c, w22, v90, md1.t/pf1, xm/bn, pl0..en0
  *   N1 2026.12 Alpha6  : u50.g/u/M, fw.a,       g3.b/c, l22, r90, fd1.t/gf1, wm/an, kl0..zm0
  *   N1 2026.12 Alpha3  : a50.g/u/M, kv.a,      f3.b/c, o02, y80, ob1/od1, bm/fm, wj0..ol0
@@ -49,7 +50,8 @@ public class MainHook implements IXposedHookLoadPackage {
 
     /** 裁决漏斗 g(String) */
     private static final String[][] CAND_VERDICT = {
-                        {"a.y50", "g"},   // 2026.12 Alpha7
+                        {"a.w50", "g"},   // 2026.12 Alpha8
+            {"a.y50", "g"},   // 2026.12 Alpha7
             {"a.u50", "g"},   // 2026.12 Alpha6
 {"a.a50", "g"},   // 2026.12 Alpha3
             {"a.q40", "g"},   // 2026.12 Alpha1
@@ -58,7 +60,8 @@ public class MainHook implements IXposedHookLoadPackage {
     };
     /** 工作模式 getter t()/u() -> String */
     private static final String[][] CAND_MODE = {
-                        {"a.y50", "u"},   // 2026.12 Alpha7
+                        {"a.w50", "u"},   // 2026.12 Alpha8
+            {"a.y50", "u"},   // 2026.12 Alpha7
             {"a.u50", "u"},   // 2026.12 Alpha6
 {"a.a50", "u"},   // 2026.12 Alpha3
             {"a.q40", "u"},
@@ -67,7 +70,8 @@ public class MainHook implements IXposedHookLoadPackage {
     };
     /** 授权缓存取值 a() -> String（d3 继承 dv） */
     private static final String[][] CAND_CACHE = {
-                        {"a.gw", "a"},    // 2026.12 Alpha7
+                        {"a.ew", "a"},    // 2026.12 Alpha8
+            {"a.gw", "a"},    // 2026.12 Alpha7
             {"a.fw", "a"},    // 2026.12 Alpha6
 {"a.kv", "a"},    // 2026.12 Alpha3
             {"a.dv", "a"},
@@ -76,7 +80,8 @@ public class MainHook implements IXposedHookLoadPackage {
     };
     /** 状态机 ActivatedStateModel b(String) */
     private static final String[][] CAND_STATE_B = {
-                        {"a.g3", "b"},    // 2026.12 Alpha7
+                        {"a.g3", "b"},    // 2026.12 Alpha8
+            {"a.g3", "b"},    // 2026.12 Alpha7
             {"a.g3", "b"},    // 2026.12 Alpha6
 {"a.f3", "b"},    // 2026.12 Alpha3
             {"a.e3", "b"},
@@ -85,7 +90,8 @@ public class MainHook implements IXposedHookLoadPackage {
     };
     /** 状态机 c() 授权档位 */
     private static final String[][] CAND_STATE_C = {
-                        {"a.g3", "c"},    // 2026.12 Alpha7
+                        {"a.g3", "c"},    // 2026.12 Alpha8
+            {"a.g3", "c"},    // 2026.12 Alpha7
             {"a.g3", "c"},    // 2026.12 Alpha6
 {"a.f3", "c"},    // 2026.12 Alpha3
             {"a.e3", "c"},
@@ -94,7 +100,8 @@ public class MainHook implements IXposedHookLoadPackage {
     };
     /** daemon 请求封装 M(String,String,Long)（诊断） */
     private static final String[][] CAND_REQ = {
-                        {"a.y50", "M"},   // 2026.12 Alpha7
+                        {"a.w50", "M"},   // 2026.12 Alpha8
+            {"a.y50", "M"},   // 2026.12 Alpha7
             {"a.u50", "M"},   // 2026.12 Alpha6
 {"a.a50", "M"},   // 2026.12 Alpha3
             {"a.q40", "M"},
@@ -102,10 +109,11 @@ public class MainHook implements IXposedHookLoadPackage {
             {"a.zz", "M"},
     };
     /** Toast / 对话框辅助类 */
-    private static final String[] CAND_UI = {"a.w22", "a.l22", "a.o02", "a.lz1", "a.js1"};
+    private static final String[] CAND_UI = {"a.v22", "a.w22", "a.l22", "a.o02", "a.lz1", "a.js1"};
     /** 兑换响应分发器：a(Context, X, String, ExchangeResponse) */
     private static final String[][] CAND_EXCHANGE = {
-                        {"a.v90", "a"},   // 2026.12 Alpha7
+                        {"a.t90", "a"},   // 2026.12 Alpha8
+            {"a.v90", "a"},   // 2026.12 Alpha7
             {"a.r90", "a"},   // 2026.12 Alpha6
 {"a.y80", "a"},   // 2026.12 Alpha3
             {"a.o80", "a"},
@@ -117,13 +125,14 @@ public class MainHook implements IXposedHookLoadPackage {
 
     /** 调度来源判断类（Alpha3=a.ob1，Alpha1=a.ua1）的 v() 候选 */
     private static final String[][] CAND_SOURCE = {
+            {"a.gf1", "p"},   // 2026.12 Alpha8
             {"a.md1", "t"},   // 2026.12 Alpha7
             {"a.fd1", "t"},   // 2026.12 Alpha6
             {"a.ob1", "v"},   // 2026.12 Alpha3
             {"a.ua1", "v"},   // 2026.12 Alpha1
     };
     /** 调度来源缓存类的静态字段 b（Alpha3=a.od1，Alpha1=a.uc1） */
-    private static final String[] CAND_SOURCE_CACHE = {"a.pf1", "a.gf1", "a.od1", "a.uc1"};
+    private static final String[] CAND_SOURCE_CACHE = {"a.mf1", "a.pf1", "a.gf1", "a.od1", "a.uc1"};
 
     private static Class<?> findAnyClass(ClassLoader cl, String[] names) {
         for (String n : names) {
@@ -453,6 +462,8 @@ public class MainHook implements IXposedHookLoadPackage {
      */
     private static void tryHookProcessIcon(ClassLoader cl) {
         final String[][] table = {
+                {"a.um", "q", "f"},    // 2026.12 Alpha8 进程管理列表
+                {"a.ym", "a", "c"},    // 2026.12 Alpha8 主页 CPU 榜
                 {"a.xm", "q", "f"},    // 2026.12 Alpha7 进程管理列表
                 {"a.bn", "a", "c"},    // 2026.12 Alpha7 主页 CPU 榜
                 {"a.wm", "q", "f"},    // 2026.12 Alpha6 进程管理列表
@@ -547,6 +558,12 @@ public class MainHook implements IXposedHookLoadPackage {
     private static void tryHookOverlayRevive(ClassLoader cl) {
         final java.util.HashSet<String> done = new java.util.HashSet<String>();
         final String[][] table = {
+                {"a.ml0", "b", "B", "C"},   // 2026.12 Alpha8 迷你悬浮窗
+                {"a.al0", "b", "e", "f"},   // 2026.12 Alpha8 通用悬浮窗2 (FloatMonitorRender)
+                {"a.bl0", "b", "D", "E"},   // 2026.12 Alpha8 通用悬浮窗 (fw_monitor)
+                {"a.hl0", "c", "o", "p"},   // 2026.12 Alpha8 FPS 悬浮窗
+                {"a.gn0", "c", "h", "i"},   // 2026.12 Alpha8 温度悬浮窗
+                {"a.bn0", "b", null, "h"},  // 2026.12 Alpha8 进程悬浮窗
                 {"a.pl0", "b", "B", "C"},   // 2026.12 Alpha7 迷你悬浮窗
                 {"a.dl0", "b", "e", "f"},   // 2026.12 Alpha7 通用悬浮窗2 (FloatMonitorRender)
                 {"a.el0", "b", "D", "E"},   // 2026.12 Alpha7 通用悬浮窗 (fw_monitor)
@@ -776,7 +793,7 @@ public class MainHook implements IXposedHookLoadPackage {
      * 这里把参数强制成 false：走 U(32) + 状态判断的非 adb 分支，不碰 killall。
      */
     private static void tryHookForceNonAdbStart(ClassLoader cl) {
-        Class<?> q = sFunnelCls != null ? sFunnelCls : findAnyClass(cl, new String[]{"a.y50", "a.u50", "a.a50", "a.q40"});
+        Class<?> q = sFunnelCls != null ? sFunnelCls : findAnyClass(cl, new String[]{"a.w50", "a.y50", "a.u50", "a.a50", "a.q40"});
         if (q == null) {
             XposedBridge.log(TAG + ": O hook: funnel class not found");
             return;
