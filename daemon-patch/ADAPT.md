@@ -181,3 +181,12 @@ OFF_SC=0x2f17c8   (icache 失效 shellcode)
 - daemon：`res/VN` 被替换的 UPX 魔数 `0x085cf93c`（字节 `3cf95c08`），`upx -d` 成功；版本 4.1.0 / 构建 2026.12.25；text memfd `0x60d000 = 6,344,704 B`（单 RX 段 vaddr 0 起，偏移=vaddr）
   - OFF_S1=0x2e1c04、OFF_S2=0x2e0200、OFF_EXIT=0x14dcc4、OFF_TIMER=0x2eabb0、OFF_SIG1=0x2e85f4、OFF_SC=0x60cac0
 - Alpha8 APK 新增 `META-INF/xposed/*`（API 101，scope 含 system/launcher），属于 Scene 自身的模块声明，与我们的 legacy 模块无关。
+
+---
+
+## 发布约定（每次适配新 Scene 版本都要做）
+
+1. **先更新模块版本号**：`lsposed-module/app/build.gradle.kts`（versionCode +1、versionName 改为新版本号）、`lsposed-module/build_apk.ps1`（VerCode / VerName / Out 文件名）、`README.md`（当前版本 / versionCode / dist 文件名 / Hook 表标题 / 结论标题）。
+2. 版本号与 Scene 版本都写完整，例如 `N1 2026.12 Alpha8`（年份.月份.AlphaN）。
+3. 发布用新的 tag（与模块版本号一致，如 `v1.9`），标题 `N1 2026.12 Alpha8 · SceneUnlockLSP v1.9`；不要复用旧 tag 覆盖已发布的版本。
+4. 提交与 Release 说明写新提交号和新 APK SHA-256。
